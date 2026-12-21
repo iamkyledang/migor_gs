@@ -60,7 +60,7 @@ def write_previews(folder, views, patches, settings, direct_pass, epsilon, stati
 
 
 def extract(model_args, pipe, glass):
-    scene = Scene(model_args, load_clean=False)
+    scene = Scene(model_args)
     field, deformation, iteration = load_interface(model_args, scene)
     settings = settings_of(glass, scene.extent)
     cameras = scene.getTrainCameras()
@@ -82,7 +82,7 @@ def extract(model_args, pipe, glass):
         patches = validate_patches(records)
         source = f'phase_i_iteration_{iteration}'
         views = sample_views(cameras, glass.support_views)
-    direct_pass = direct_pass_for(field, deformation, pipe, patches, settings)
+    direct_pass = direct_pass_for(field, deformation, patches, settings)
     quality.update(patch_quality(views, patches, pipe.ray_epsilon, lambda cam: occlusion_settings(settings, direct_pass(cam)),
                                  (lambda cam: static.get(cam.image_name)) if static else None))
     # Known geometry is trusted (its quality is reported only); extracted geometry must pass the checks.

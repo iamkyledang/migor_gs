@@ -41,17 +41,10 @@ def pixel_l1(prediction, target, valid):
     return ((prediction - target).abs().sum(0, keepdim=True) * valid).sum() / _count(valid)
 
 
-def weighted_l1(prediction, image, target, confidence, valid):
-    """Step 4 Phase I-b: c |prediction - image| + (1 - c) |prediction - target| per pixel (summed over channels),
-    averaged over the valid pixels."""
-    error = confidence * (prediction - image).abs() + (1 - confidence) * (prediction - target).abs()
-    return (error.sum(0, keepdim=True) * valid).sum() / _count(valid)
-
-
 def surface_loss(normal, depth_normal, valid, weight=None):
     """
     Eq. (3a): absolute mismatch of rendered and depth normals over Omega_s; zero when Omega_s is empty. `weight`
-    (1, H, W), the hybrid field's per-pixel flatness (Step 1), makes it act on flat surfaces only.
+    (1, H, W), the interface's per-pixel flatness, makes it act on flat surfaces only.
     """
     if not valid.any():
         return normal.sum() * 0

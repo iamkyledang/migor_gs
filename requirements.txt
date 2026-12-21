@@ -4,7 +4,6 @@ opencv-python<4.12
 plyfile
 scipy
 tqdm
-matplotlib
 pillow
 pytest
-# CUDA extensions from submodules/: pip install submodules/simple-knn; diff-surfel-anych is built in place (README).
+# CUDA code: gsplat 1.5.3 and submodules/simple-knn (README).

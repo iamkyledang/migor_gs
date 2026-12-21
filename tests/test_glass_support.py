@@ -1,4 +1,4 @@
-"""Step 3: voted glass supports on planes, soft-gating band, multi-plane extraction pieces, alpha form."""
+"""Step 3: voted glass supports on planes, soft-gating band, multi-plane extraction pieces, alpha."""
 
 from types import SimpleNamespace
 
@@ -164,12 +164,12 @@ def test_static_glass_rejects_masks_that_move_between_views():
     assert not static[moving & ~_mask_of(middle, pane)].any()
 
 
-def test_alpha_forms():
-    from gaussian_renderer.composition import PlaneReflectance, pane_f0, reflection_weight, schlick
+def test_alpha_on_the_glass_and_its_band():
+    from gaussian_renderer.composition import PlaneReflectance, pane_f0, reflection_weight
 
     geometry = {'visible': torch.tensor([[True, True, False]]), 'weight': torch.tensor([[1.0, 0.5, 0.0]]),
                 'cosine': torch.tensor([[1.0, 0.6, 0.0]]), 'patch': torch.tensor([[0, 1, -1]], dtype=torch.int32), 'hits': torch.zeros(1, 3, 3)}
-    params = SimpleNamespace(alpha_form='sigmoid', eta_air=1.0, eta_glass=1.5)
+    params = SimpleNamespace(eta_air=1.0, eta_glass=1.5)
     reflectance = PlaneReflectance(2, pane_f0(1.0, 1.5))
     alpha, _ = reflection_weight(geometry, SimpleNamespace(time=0.0), params, reflectance=reflectance)
     f0 = pane_f0(1.0, 1.5)
@@ -177,9 +177,6 @@ def test_alpha_forms():
     assert torch.allclose(alpha[0, 0, 0], torch.tensor(f0), atol=1e-5)  # h = 0: exactly Schlick with the pane F0
     assert abs(float(alpha[0, 0, 1]) - 0.5 * (f0 + (1 - f0) * 0.4 ** 5)) < 1e-5  # weighted by the band's glass map
     assert alpha[0, 0, 2] == 0
-    old = SimpleNamespace(eta_air=1.0, eta_glass=1.5)  # a config before Step 3: clip form, fixed F0
-    alpha, _ = reflection_weight({k: v for k, v in geometry.items() if k != 'weight'}, SimpleNamespace(time=0.0), old)
-    assert torch.allclose(alpha[0, 0, :2], schlick(geometry['cosine'][0, :2], 1.0, 1.5))
 
 
 @pytest.mark.gpu

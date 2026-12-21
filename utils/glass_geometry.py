@@ -3,8 +3,6 @@ The fixed glass patches and the per-pixel ray geometry of Sec. 3.
 
     P = {Pi_k = (n_k, d_k, S_k)}, n_k^T x + d_k = 0, ||n_k|| = 1     Sec. 1; S_k a convex polygon on the plane
     Pi_t(u) = FirstHit(C_t, u, P),  x_t(u) = HitPoint(...)          Eq. (9)
-    r_t(u) = d_t(u) - 2 (n_t(u)^T d_t(u)) n_t(u)                    Eq. (9a)
-    c_v = x_t(u_ref) + eps r_t(u_ref),  Q_v = LookAt(r_t(u_ref), h_t)   Eq. (9b)
     cos theta_t(u) = |n_t(u)^T d_t(u)|                              Eq. (10)
 
 "First visible" hit. Eq. (9) intersects the camera ray with the patches only, so a glass patch behind an opaque
@@ -97,16 +95,6 @@ def load_glass_geometry(path, device='cuda'):
     return validate_patches(records, device), record if isinstance(record, dict) else {'patches': records}
 
 
-def reflect(directions, normals):
-    """Eq. (9a): specular reflection of unit directions about unit normals (both (..., 3))."""
-    return directions - 2 * (directions * normals).sum(-1, keepdim=True) * normals
-
-
-def mirror_points(points, normal, offset):
-    """Reflection of world points across the plane n^T x + d = 0."""
-    return points - 2 * (points @ normal + offset)[..., None] * normal
-
-
 def _inside_polygon(points, vertices, normal):
     signs = torch.stack([(torch.cross((b - a).expand_as(points), points - a, dim=-1) * normal).sum(-1) for a, b in zip(vertices, vertices.roll(-1, 0))])
     return (signs >= -1e-6).all(0) | (signs <= 1e-6).all(0)
@@ -117,25 +105,6 @@ def inside_support(points, patch, band=False):
     if is_grid(patch):
         return lookup(points, patch, 'band' if band else 'grid')
     return _inside_polygon(points, patch['vertices'], patch['normal'])
-
-
-def behind_glass(points, patches, margin):
-    """
-    (N,) bool: points on the far side of a glass plane (from the cameras, to which extracted normals point) by more
-    than `margin`, whose orthogonal projection onto the plane falls inside its support (grid: its band). Step 4: the
-    transmission seen through the glass is static.
-    """
-    hit = torch.zeros(points.shape[0], dtype=torch.bool, device=points.device)
-    for patch in patches:
-        n, d = patch['normal'], patch['offset']
-        signed = points @ n + d
-        far_side = signed < -margin
-        if far_side.any():
-            projected = points[far_side] - signed[far_side, None] * n
-            inside = torch.zeros_like(far_side)
-            inside[far_side] = inside_support(projected, patch, band=True)
-            hit |= inside
-    return hit
 
 
 def on_patches(points, patches, margin):
@@ -183,8 +152,8 @@ def first_hit(view, patches, epsilon=1e-4, occlusion=None, glass_map=None):
 
     Returns (H, W) maps: patch (int32, -1 = no glass), visible (bool), weight w(u) in [0, 1] (1 in a support, g in a
     band, 0 off the glass), band (bool, selected through a band), occluded, distance along the unit ray, cosine
-    |n^T d|, and (H, W, 3) maps: hits x_t(u), normals n_t(u), real_directions d_t(u) (unit), reflected r_t(u) (unit).
-    Off the glass, normals and reflected directions are zero and the hit is the camera center.
+    |n^T d|, and (H, W, 3) maps: hits x_t(u), normals n_t(u), real_directions d_t(u) (unit). Off the glass, normals are
+    zero and the hit is the camera center.
     """
     origin, rays = camera_rays(view)  # rays have camera-space z = 1
     lengths = rays.norm(dim=-1)
@@ -212,43 +181,7 @@ def first_hit(view, patches, epsilon=1e-4, occlusion=None, glass_map=None):
         normals = torch.where((selected == index)[..., None], patch['normal'].expand_as(normals), normals)
     distance = torch.where(visible, nearest, torch.zeros_like(nearest))
     hits = origin + distance[..., None] * direction
-    reflected = F.normalize(reflect(direction, normals), dim=-1) * visible[..., None]
     cosine = (normals * direction).sum(-1).abs().clamp(0, 1)
     return {'patch': selected, 'visible': visible, 'weight': weight * visible, 'band': in_band & visible, 'occluded': occluded,
             'distance': distance, 'cosine': cosine, 'hits': hits, 'normals': normals, 'real_directions': direction,
-            'reflected': reflected, 'camera_center': origin}
-
-
-def look_at(forward, up):
-    """
-    Camera-to-world rotation of a camera looking along `forward` with `up` roughly up (COLMAP axes: x right,
-    y down, z forward). A proper rotation (det +1), as Eq. (9b) needs for a pinhole rasterizer.
-    """
-    forward = F.normalize(forward, dim=0)
-    if torch.abs(up @ forward) > 0.99 * up.norm():  # up parallel to forward: any perpendicular will do
-        up = F.one_hot(torch.argmin(forward.abs()), 3).to(forward)
-    right = F.normalize(torch.cross(forward, up, dim=0), dim=0)
-    down = torch.cross(forward, right, dim=0)
-    return torch.stack([right, down, forward], 1)
-
-
-def dynamic_virtual_camera(view, geometry, patches, patch_index, epsilon=1e-4):
-    """
-    Eq. (9b): the single virtual camera V_dyn, posed for the region whose rays meet patch `patch_index`.
-
-    The reference pixel u_ref is the pixel of the region closest to the region's mean pixel position. Returns None
-    when the patch is not visible in `view`, else {'center': c_v, 'rotation': Q_v (camera-to-world),
-    'reference_pixel': (x, y), 'mirrored_center'}. `mirrored_center` is the real camera center reflected across the
-    patch plane: every reflected ray of the region passes through it (extended backwards), which is what makes the
-    exact reflected-ray render a central projection per patch (gaussian_renderer/reflection.py).
-    """
-    pixels = (geometry['patch'] == patch_index).nonzero()
-    if pixels.numel() == 0:
-        return None
-    mean = pixels.float().mean(0)
-    y, x = pixels[(pixels.float() - mean).square().sum(-1).argmin()]
-    forward = geometry['reflected'][y, x]
-    up = -view.world_view_transform[:3, :3][:, 1]  # world_view_transform[:3, :3] is camera-to-world; COLMAP y points down
-    patch = patches[patch_index]
-    return {'center': geometry['hits'][y, x] + epsilon * forward, 'rotation': look_at(forward, up), 'reference_pixel': (int(x), int(y)),
-            'mirrored_center': mirror_points(geometry['camera_center'], patch['normal'], patch['offset'])}
+            'camera_center': origin}

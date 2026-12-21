@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import torch
 
-from scene.dataset_readers import find_clean_image, readMigorSceneInfo
+from scene.dataset_readers import readMigorSceneInfo
 from tests.conftest import model_args
 
 pytestmark = pytest.mark.gpu  # Camera keeps its transforms on the GPU
@@ -21,30 +21,8 @@ def test_reader_reads_splits_times_and_aligned_files(synthetic_scene):
     assert times[0] == 0.0 and times[-1] == 1.0
     camera = info.train_cameras[0]
     assert camera.mask_path.endswith(os.path.join('colmap', 'masks', camera.image_name + '.png'))
-    assert os.path.join('colmap', 'clean_image', 'train', 'images') in camera.clean_path
     assert camera.valid is None  # no source_warp.json: every pixel is valid
     assert info.extent > 0 and len(info.point_cloud.points) == 3000
-
-
-def test_missing_clean_training_image_is_an_error_unless_ignored(synthetic_scene, tmp_path):
-    import shutil
-
-    copy = tmp_path / 'scene'
-    shutil.copytree(synthetic_scene.path, copy)
-    os.remove(copy / 'colmap' / 'clean_image' / 'train' / 'images' / '00000000.png')
-    with pytest.raises(FileNotFoundError, match='no clean image'):
-        readMigorSceneInfo(str(copy))
-    info = readMigorSceneInfo(str(copy), ignore_clean_images=True)
-    assert all(c.clean_path is None for c in info.train_cameras)
-
-
-def test_clean_lookup_order(tmp_path):
-    (tmp_path / 'train' / 'images').mkdir(parents=True)
-    (tmp_path / 'train' / 'images' / 'a.png').touch()
-    (tmp_path / 'a.jpg').touch()
-    assert find_clean_image(str(tmp_path), {}, 'train', 'a').endswith(os.path.join('train', 'images', 'a.png'))
-    assert find_clean_image(str(tmp_path), {}, 'test', 'a').endswith('a.jpg')
-    assert find_clean_image(str(tmp_path), {}, 'test', 'b') is None
 
 
 def test_camera_scales_intrinsics_and_decodes_linear_rgb(synthetic_scene):

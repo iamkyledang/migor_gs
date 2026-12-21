@@ -30,8 +30,8 @@ def load_interface(model_args, scene, joint=False):
     if not os.path.exists(path):
         raise FileNotFoundError(f'{path} not found: run train_interface.py first')
     state = load_checkpoint(path)
-    field, scale_dim = interface_field(model_args)
-    deformation = Deformation(scale_dim, model_args, scene.center, scene.extent, static=model_args.static_interface)
+    field = interface_field(model_args)
+    deformation = Deformation(3, model_args, scene.center, scene.extent, static=model_args.static_interface)
     restore_phase(state, field, deformation)
     return field, deformation, state['iteration']
 
@@ -52,8 +52,8 @@ class DirectPass:
     first out): Phase II never changes them, and an evicted frame is simply rendered again.
     """
 
-    def __init__(self, field, deformation, pipe, capacity=32, patches=None, margin=0.0):
-        self.field, self.deformation, self.pipe = field, deformation, pipe
+    def __init__(self, field, deformation, capacity=32, patches=None, margin=0.0):
+        self.field, self.deformation = field, deformation
         self.capacity = capacity
         self.patches, self.margin = patches, margin
         # Step 3 soft gating: grid patches have a band whose weight is the Phase I glass map (surface pass).
@@ -63,7 +63,7 @@ class DirectPass:
     @torch.no_grad()
     def render(self, cam):
         deformed = self.deformation(self.field, cam.time)
-        out = render_interface(cam, self.field, self.deformation, self.pipe, surface=self.glass_map, deformed=deformed)
+        out = render_interface(cam, self.field, self.deformation, surface=self.glass_map, deformed=deformed)
         entry = {'direct': out['direct'], 'depth': out['depth'], 'alpha': out['alpha']}
         if self.glass_map:
             entry['glass_map'] = out['glass_map']
@@ -71,7 +71,7 @@ class DirectPass:
         if self.patches and self.margin > 0:
             glass = on_patches(deformed[0], self.patches, self.margin)
             if glass.any():
-                occluder = render_interface(cam, self.field, self.deformation, self.pipe, drop=glass, deformed=deformed)
+                occluder = render_interface(cam, self.field, self.deformation, drop=glass, deformed=deformed)
                 entry['occluder_depth'], entry['occluder_alpha'] = occluder['depth'], occluder['alpha']
         return entry
 
@@ -93,6 +93,6 @@ def occlusion_settings(settings, direct):
             'alpha_min': settings['occlusion_alpha']}
 
 
-def direct_pass_for(field, deformation, pipe, patches, settings, capacity=32):
+def direct_pass_for(field, deformation, patches, settings, capacity=32):
     """The DirectPass of a model whose glass is fixed: its occluder pass leaves out the glass layer."""
-    return DirectPass(field, deformation, pipe, capacity, patches, settings.get('glass_margin', 0.0))
+    return DirectPass(field, deformation, capacity, patches, settings.get('glass_margin', 0.0))

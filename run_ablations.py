@@ -3,7 +3,7 @@ The MIGOR-GS ablation suite on one scene (docs/ablations.md explains what each v
 
     python run_ablations.py -s <scene> --root <runs folder> [--variants full,pure_fresnel,...] [shared flags ...]
 
-Without --variants, the main suite runs: the five ablations of MAIN_SUITE (`full` is not rerun; see below). The other
+Without --variants, the main suite runs: the four ablations of MAIN_SUITE (`full` is not rerun; see below). The other
 variants in VARIANTS run only when named. Variants that copy Phase I from `full` use <root>/full/interface: put an
 existing full run at <root>/full, otherwise only its Phase I is trained there. If <root>/full/results.json exists it
 is the reference row of summary.csv, whether or not `full` is among the variants.
@@ -11,10 +11,6 @@ is the reference row of summary.csv, whether or not `full` is among the variants
 Resolution. Unless -r / --resolution is passed, it is chosen from the scene path: -r 1 for VSGD and 3D-FRONT-T,
 -r 2 for WayveScene101 (SCENE_RESOLUTIONS). The same value goes to every variant of the scene, so the Phase I
 copied from `full` always matches it.
-
-Tile budget. Unless --max_tile_entries is passed, every variant gets --max_tile_entries 2000000000 (MAX_TILE_ENTRIES):
-the default cap of the reflected-ray renderer (64M (Gaussian, tile) pairs) is hit in Phase II on all three scenes, and
-raising it changes no result. render.py reads it back from reflection/config.json.
 
 Each variant is a model folder <root>/<variant> trained with train.py. A variant that changes only Phase II or the
 glass selection reuses the Phase I of its `source` (copied, so the difference comes from that change alone); the
@@ -40,19 +36,16 @@ VARIANTS = {
     # Main suite: one ablation per claim of the framework.
     'no_separation': ('no_separation', ['--ignore_clean_images'], None, None),  # two fields (Sec. 1, Eq. 2-8)
     'no_factorization': ('no_factorization', ['--ablate_factorization'], [], []),  # p * o interface (Sec. 1, Eq. 2)
-    'no_virtual_camera': ('full', [], [], ['--ablate_virtual_camera']),  # reflected rays / V_dyn (Eq. 5, 9a, 9b)
     'pure_fresnel': ('full', [], [], ['--pure_fresnel']),  # the h_psi correction (Eq. 11)
     'static_reflection': ('full', [], [], ['--static_reflection']),  # D_R for dynamic scenes (Eq. 1)
     # Additional variants, run only when named in --variants.
     'static_interface': ('static_interface', ['--static_interface'], [], []),
     'no_occlusion': ('full', [], ['--ablate_occlusion'], []),
     'single_patch': ('full', [], ['--max_patches', '1'], []),
-    'pinhole_virtual_camera': ('full', [], [], ['--pinhole_virtual_camera']),
-    'no_fresnel': ('full', [], [], ['--ablate_fresnel']),
+    'no_fresnel': ('full', [], [], ['--ablate_fresnel', '--alpha_gate_init', '0']),  # the gate needs the Fresnel module
     'no_motion_loss': ('full', [], [], ['--lambda_motion', '0']),
 }
-MAIN_SUITE = ('no_separation', 'no_factorization', 'no_virtual_camera', 'pure_fresnel', 'static_reflection')
-MAX_TILE_ENTRIES = 2000000000  # effectively no cap on (Gaussian, tile) pairs of Phase II and rendering
+MAIN_SUITE = ('no_separation', 'no_factorization', 'pure_fresnel', 'static_reflection')
 # Default downsampling factor per dataset, matched against the lower-cased scene path (first match wins).
 SCENE_RESOLUTIONS = (('vsgd', 1), ('3d-front-t', 1), ('wayve', 2))
 
@@ -68,20 +61,11 @@ def default_resolution(scene, shared):
     return []
 
 
-def default_tile_budget(shared):
-    """['--max_tile_entries', N] unless the command line already sets it."""
-    if any(a == '--max_tile_entries' or a.startswith('--max_tile_entries=') for a in shared):
-        return []
-    return ['--max_tile_entries', str(MAX_TILE_ENTRIES)]
-
-
 def copy_phase_one(root, source, target):
     os.makedirs(target, exist_ok=True)
     if not os.path.exists(os.path.join(target, 'interface', 'latest.pth')):
         shutil.copytree(os.path.join(root, source, 'interface'), os.path.join(target, 'interface'), dirs_exist_ok=True)
         shutil.copy(os.path.join(root, source, 'config.json'), os.path.join(target, 'config.json'))
-        if os.path.isdir(os.path.join(root, source, 'sweep')):  # Step 4: the plane sweep of the same Phase I-a
-            shutil.copytree(os.path.join(root, source, 'sweep'), os.path.join(target, 'sweep'), dirs_exist_ok=True)
 
 
 def run_variant(name, scene, root, shared):
@@ -133,7 +117,7 @@ def main(argv=None):
     if unknown:
         parser.error(f'unknown variants {unknown}')
     scene = os.path.abspath(args.source_path)
-    shared = default_resolution(scene, shared) + default_tile_budget(shared) + shared
+    shared = default_resolution(scene, shared) + shared
     print(f'shared flags: {" ".join(shared)}', flush=True)
     for name in names:
         run_variant(name, scene, os.path.abspath(args.root), shared)

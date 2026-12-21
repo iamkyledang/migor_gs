@@ -2,7 +2,7 @@
 Warp from the distorted source images of a scene to its undistorted COLMAP images.
 
 The VSGD and Wayve scenes keep only the undistorted PINHOLE model in colmap/sparse/0/; the distorted camera
-that produced the COLMAP images is gone. Masks and clean images are made on the source images, so they do not
+that produced the COLMAP images is gone. The masks are made on the source images, so they do not
 line up with the COLMAP images. This module recovers the distorted camera from point matches between a source
 image and its COLMAP image, then builds the warp that maps one onto the other.
 

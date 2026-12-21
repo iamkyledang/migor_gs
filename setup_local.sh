@@ -33,17 +33,11 @@ fi
 # torch 2.0.1's cpp_extension imports pkg_resources, which recent setuptools no longer ships.
 .conda/bin/python -m pip install "setuptools<70"
 .conda/bin/python -m pip install --no-build-isolation submodules/simple-knn
-# gsplat: the 3DGS rasterizer of the reflection field (Step 2), built from source against torch 2.0.1 / nvcc 11.7.
+# gsplat: the 3DGS rasterizer of both fields, built from source against torch 2.0.1 / nvcc 11.7.
 .conda/bin/python -m pip install --no-build-isolation "gsplat==1.5.3" "jaxtyping<0.3" "rich>=12" ninja
-(cd submodules/diff-surfel-anych && rm -rf build && "$REPO/.conda/bin/python" setup.py build_ext --inplace)
-if [[ -d submodules/diff-gaussian-rasterization ]]; then
-    .conda/bin/python -m pip install --no-build-isolation submodules/diff-gaussian-rasterization
-fi
 .conda/bin/python - <<'EOF'
 import torch
 import simple_knn._C  # noqa: F401
-import gaussian_renderer  # noqa: F401  (puts the in-place diff_surfel_anych on sys.path)
-import diff_surfel_anych  # noqa: F401
 import gsplat
 print('gsplat', gsplat.__version__)
 print('torch', torch.__version__, 'cuda', torch.version.cuda, 'gpu', torch.cuda.get_device_name(0))

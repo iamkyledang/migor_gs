@@ -2,7 +2,7 @@
 MIGOR-GS inference (Sec. 4, Eq. 12-13): render the train/test views of a trained model.
 
     B_* = R_2D(D_I(G_I^0, t_*), C_*)
-    R_* = R_3D^refl(D_R(G_R^0, t_*), C_*, P; V_dyn)
+    R_* = R_3D(D_R(G_R^0, t_*), C_*, P)
     I_hat_* = (1 - alpha_*) B_* + alpha_* R_*
 
 As at training, each pixel selects the first visible glass patch (glass_geometry.json, with the same occlusion rule);
@@ -12,8 +12,7 @@ test glass masks are never used for blending.
 
 Writes <model>/<split>/<method>/{renders, gt, glass_masks, valid_masks}/<view>.png, method = ours_<iteration> or,
 with --direct_only (Phase I only, e.g. the no-separation ablation), direct_<iteration>. --components adds direct/,
-reflection/, alpha/, patches/ (selected patch per pixel), clean/ (the clean target, for the transmission metric)
-and virtual_cameras.json (the Eq. 9b pose of every visible patch). Also comparison.mp4 (ours | GT) and
+reflection/, alpha/ and patches/ (selected patch per pixel). Also comparison.mp4 (ours | GT) and
 <model>/render_stats.json (CUDA-event render time per frame, excluding loading and saving).
 """
 
@@ -108,6 +107,10 @@ def load_reflection(model_args, scene, planes=1, joint=True):
     folder = os.path.join(model_args.model_path, 'reflection')
     with open(os.path.join(folder, 'config.json')) as f:
         config = Namespace(**json.load(f))
+    if getattr(config, 'ablate_virtual_camera', True) is False:  # trained with the mirrored virtual camera, since removed
+        raise SystemExit(f'{folder}: this model was trained with the virtual camera, which this code no longer has')
+    if getattr(config, 'alpha_form', 'sigmoid') != 'sigmoid':
+        raise SystemExit(f'{folder}: this model was trained with --alpha_form {config.alpha_form}, which this code no longer has')
     joint_path = os.path.join(model_args.model_path, 'joint', 'reflection.pth')  # Step 4b: after the joint stage
     state = load_checkpoint(joint_path if joint and os.path.exists(joint_path) else os.path.join(folder, 'latest.pth'))
     field = ReflectionField(model_args.sh_degree, config.max_reflection_points)
@@ -125,20 +128,16 @@ def load_reflection(model_args, scene, planes=1, joint=True):
 def render_sets(model_args, skip_train=False, skip_test=False, components=False, direct_only=False, time=None, video_fps=30.0, video=True,
                 method=None):
     root = Path(model_args.model_path)
-    # Step 4 ('sweep' or 'residual' separation) models never use reflection-removed images, not even for the saved components.
-    scene = Scene(model_args, load_clean=components and getattr(model_args, 'separation', 'clean') not in ('sweep', 'residual'))
+    scene = Scene(model_args)
     interface, interface_deformation, iteration = load_interface(model_args, scene, joint=not direct_only)
     if direct_only:
-        with open(root / 'interface' / 'config.json') as f:
-            pipe = Namespace(depth_ratio=json.load(f)['depth_ratio'], debug=False)
         name = f'direct_{iteration}'
     else:
         patches, glass_record = load_glass(model_args)
         reflection, reflection_deformation, (optical, constant, reflectance), config, iteration = load_reflection(model_args, scene, len(patches))
         settings = glass_record.get('settings', {'ablate_occlusion': True})
-        pipe = config
         name = f'ours_{iteration}'
-        direct_pass = direct_pass_for(interface, interface_deformation, pipe, patches, settings, capacity=1)  # every frame rendered, not cached
+        direct_pass = direct_pass_for(interface, interface_deformation, patches, settings, capacity=1)  # every frame rendered, not cached
     name = method or name  # --method: another folder name (e.g. the ablations' joint_<iterations>), same content
 
     stats_path = root / 'render_stats.json'
@@ -148,21 +147,19 @@ def render_sets(model_args, skip_train=False, skip_test=False, components=False,
             continue
         folder = root / split / name
         subfolders = ['renders', 'gt', 'glass_masks', 'valid_masks'] + (['direct', 'reflection', 'alpha', 'patches'] if components else [])
-        if components and any(cam.has_clean for cam in cameras):  # never for 'sweep' models (no reflection-removed images)
-            subfolders.append('clean')
         for sub in subfolders:
             (folder / sub).mkdir(parents=True, exist_ok=True)
-        milliseconds, poses = [], {}
+        milliseconds = []
         for cam in tqdm(cameras, desc=f'Rendering {split}'):
             if time is not None:
                 cam.time = time
             begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
             begin.record()
             if direct_only:
-                out = render_interface(cam, interface, interface_deformation, pipe)
+                out = render_interface(cam, interface, interface_deformation)
                 image = out['direct']
             else:
-                out = render_composite(cam, direct_pass(cam), reflection, reflection_deformation, patches, settings, config, pipe, optical, constant,
+                out = render_composite(cam, direct_pass(cam), reflection, reflection_deformation, patches, settings, config, config, optical, constant,
                                        reflectance=reflectance)
                 image = out['composite']
             end.record()
@@ -175,16 +172,10 @@ def render_sets(model_args, skip_train=False, skip_test=False, components=False,
             save_image(cam.valid_mask.float(), folder / 'valid_masks' / filename)
             if components:
                 save_image(out['direct'], folder / 'direct' / filename, linear=True)
-                if cam.has_clean:
-                    save_image(cam.clean_linear, folder / 'clean' / filename, linear=True)
                 if not direct_only:
                     save_image(out['reflection'], folder / 'reflection' / filename, linear=True)
                     save_image(out['alpha'], folder / 'alpha' / filename)
                     Image.fromarray(patch_image(out['geometry']['patch'])).save(folder / 'patches' / filename)
-                    poses[cam.image_name] = {str(k): {'center': p['center'].tolist(), 'rotation': p['rotation'].tolist(), 'reference_pixel': p['reference_pixel']}
-                                             for k, p in enumerate(out['poses']) if p is not None}
-        if poses:
-            (folder / 'virtual_cameras.json').write_text(json.dumps(poses, indent=1))
         timed = milliseconds[1:] if len(milliseconds) > 1 else milliseconds  # the first frame carries the CUDA warm-up
         timing = {'frames': len(cameras), 'mean_ms': float(np.mean(timed)), 'fps': 1000.0 / float(np.mean(timed)),
                   'first_frame_ms': float(milliseconds[0]), 'gpu': torch.cuda.get_device_name(),
@@ -203,7 +194,7 @@ def main(argv=None):
     model = ModelParams(parser, sentinel=True)
     parser.add_argument('--skip_train', action='store_true')
     parser.add_argument('--skip_test', action='store_true')
-    parser.add_argument('--components', action='store_true', help='also save direct, reflection, alpha, patches, clean, virtual cameras')
+    parser.add_argument('--components', action='store_true', help='also save direct, reflection, alpha, patches')
     parser.add_argument('--direct_only', action='store_true', help='render B_t of Phase I only')
     parser.add_argument('--time', type=float, default=None, help='render every view at this normalized time')
     parser.add_argument('--video_fps', type=float, default=30.0)

@@ -2,7 +2,6 @@
 
 import json
 import os
-from types import SimpleNamespace
 
 import pytest
 import torch
@@ -54,15 +53,14 @@ def test_render_interface_outputs(synthetic_scene):
     scene = Scene(args)
     field, deformation = build_interface(args, scene)
     field.create_from_points(scene.point_cloud.points, scene.point_cloud.colors, scene.extent)
-    pipe = SimpleNamespace(depth_ratio=0.0, debug=False)
     cam = scene.getTrainCameras()[0]
-    out = render_interface(cam, field, deformation, pipe, surface=True)
+    out = render_interface(cam, field, deformation, surface=True)
     for key in ('direct', 'normal', 'depth_normal'):
         assert out[key].shape == (3, 48, 64) and torch.isfinite(out[key]).all()
     assert out['depth'].shape == (1, 48, 64) and (out['depth'] >= 0).all()
     assert 0 <= out['glass_map'].min() and out['glass_map'].max() <= 1
     assert out['surface_valid'].any()
-    # 2DGS orients the rendered normals toward the camera; the depth normals use the same orientation.
+    # The renderer orients the rendered normals toward the camera; the depth normals use the same orientation.
     from utils.point_utils import camera_rays
 
     _, rays = camera_rays(cam)

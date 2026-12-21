@@ -10,7 +10,7 @@ patches stays fixed. L_motion compares the predicted and observed change between
 the same sequence and camera (both predictions get gradients). G_R starts as points sampled along the training
 rays, colored by the residual the reflection has to explain.
 
-    python train_reflection.py -m <model> [--pure_fresnel] [--ablate_virtual_camera] ...
+    python train_reflection.py -m <model> [--pure_fresnel] ...
 
 Needs <model>/interface/ (train_interface.py) and an accepted <model>/glass_geometry.json (extract_glass.py).
 Writes <model>/reflection/{config.json, latest.pth, training.jsonl, point_cloud.ply}.
@@ -18,16 +18,14 @@ Writes <model>/reflection/{config.json, latest.pth, training.jsonl, point_cloud.
 
 import os
 import sys
-from argparse import ArgumentParser, Namespace
+from argparse import ArgumentParser
 
 import numpy as np
 import torch
 from tqdm import tqdm
 
 from arguments import ModelParams, PipelineParams, ReflectionOptimizationParams, ReflectionParams, load_model_args, save_config
-from gaussian_renderer.composition import (alpha_gate_value, blend_parameter_groups, build_blend, ray_mode, reflection_renderer, render_composite,
-                                           schlick)
-from gaussian_renderer.reflection import ray_bundle
+from gaussian_renderer.composition import blend_parameter_groups, build_blend, render_composite, schlick
 from scene import Scene
 from scene.deformation import Deformation, time_noise_offset
 from scene.gaussian_model import ReflectionField
@@ -66,7 +64,7 @@ def build_reflection(model_args, params, scene, planes=1):
 @torch.no_grad()
 def initialize_reflection(field, scene, direct_pass, patches, settings, params, pipe):
     """
-    Points along the rays of the reflection render of sampled training views, at 0.1-3.1 scene extents from the
+    Points along the camera rays of sampled training views, continued straight through the glass, at 0.1-3.1 scene extents from the
     glass, colored (target - (1 - F) B) / F: the radiance that would explain the residual on its own.
     """
     views = scene.getTrainCameras()[::max(1, len(scene.getTrainCameras()) // 12)]
@@ -75,13 +73,14 @@ def initialize_reflection(field, scene, direct_pass, patches, settings, params, 
     for cam in views:
         direct = direct_pass(cam)
         geometry = first_hit(cam, patches, pipe.ray_epsilon, occlusion_settings(settings, direct), direct.get('glass_map'))
-        bundle = ray_bundle(cam, geometry, patches, ray_mode(params), pipe.ray_epsilon)
+        directions = geometry['real_directions'] * geometry['visible'][..., None]
+        origins = geometry['hits'] + pipe.ray_epsilon * directions
         candidates = (geometry['visible'] & cam.valid_mask[0]).flatten().nonzero().flatten()
         if not len(candidates):
             continue
         take = candidates[torch.randint(len(candidates), (per_view,), device='cuda')]
         distance = scene.extent * (0.1 + 3.0 * torch.rand(len(take), 1, device='cuda'))
-        positions.append(bundle['origins'].reshape(-1, 3)[take] + distance * bundle['directions'].reshape(-1, 3)[take])
+        positions.append(origins.reshape(-1, 3)[take] + distance * directions.reshape(-1, 3)[take])
         target = cam.original_linear.permute(1, 2, 0).reshape(-1, 3)[take]
         base = direct['direct'].permute(1, 2, 0).reshape(-1, 3)[take]
         weight = schlick(geometry['cosine'].flatten()[take, None], params.eta_air, params.eta_glass).clamp_min(0.01)
@@ -142,14 +141,11 @@ def training(model_args, pipe, params, opt, resume=False, quiet=False):
         raise SystemExit('glass_geometry.json failed the extraction checks (accepted: false): improve Phase I or rerun extract_glass.py with --glass_geometry')
     settings = glass_record.get('settings', {'ablate_occlusion': True})
     folder = phase_dir(model_args.model_path, PHASE, resume)
-    # The alpha gate's starting value, resolved for this model (the default depends on its separation), so the saved
-    # config says what was trained and render.py / the joint stage rebuild the same modules.
-    params.alpha_gate_init = alpha_gate_value(Namespace(**{**vars(params), 'separation': getattr(model_args, 'separation', None)}))
     save_config(os.path.join(folder, 'config.json'), model_args, pipe, params, opt)
 
-    scene = Scene(model_args, load_clean=False)
+    scene = Scene(model_args)
     interface, interface_deformation, _ = load_interface(model_args, scene)
-    direct_pass = direct_pass_for(interface, interface_deformation, pipe, patches, settings, opt.cache_views)
+    direct_pass = direct_pass_for(interface, interface_deformation, patches, settings, opt.cache_views)
     field, deformation, optical, constant, reflectance = build_reflection(model_args, params, scene, len(patches))
     blend_modules = {'optical': optical, 'constant': constant, 'reflectance': reflectance}
     blend_groups = blend_parameter_groups(blend_modules, opt.optical_lr, opt.gate_lr)
@@ -174,7 +170,6 @@ def training(model_args, pipe, params, opt, resume=False, quiet=False):
         return render_composite(cam, direct_pass(cam), field, deformation, patches, settings, params, pipe, optical, constant, deforming, time_offset,
                                 reflectance)
 
-    print(f'Phase II reflection renderer: {reflection_renderer(params)} (ray mode {ray_mode(params)})')
     log = TrainingLog(folder)
     cameras = scene.getTrainCameras()
     frame_count = len({cam.time for cam in cameras})
@@ -206,7 +201,7 @@ def training(model_args, pipe, params, opt, resume=False, quiet=False):
 
         with torch.no_grad():
             if iteration < opt.densify_until_iter:
-                for entry in renders:  # 3D position gradients for both renderers (screen space is too weak behind alpha)
+                for entry in renders:  # 3D position gradients (screen space is too weak behind alpha)
                     means = entry['deformed_means']
                     if means.grad is not None:
                         field.add_densification_stats(means.grad.norm(dim=-1, keepdim=True) * scene.extent, entry['visibility_filter'])

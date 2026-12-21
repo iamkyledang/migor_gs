@@ -33,7 +33,7 @@ each with a voted support that may hold several disjoint panes; the cap and the 
 7. Quality. The planes are intersected with the rays of the views (the occlusion test included) and compared with the
    masks: coverage = |hits & static glass| / |static glass|, precision = |hits & mask| / |hits|.
 
-Clean images and silhouettes do not determine the depth of transparent glass uniquely (Scope of the framework); the
+Images and silhouettes do not determine the depth of transparent glass uniquely (Scope of the framework); the
 fit residual and the mask agreement are checks, not ground truth. Curved glass needs known geometry.
 """
 
@@ -84,13 +84,13 @@ def neighbours_of(cameras, index, offsets=(-4, -2, 2, 4)):
 
 
 @torch.no_grad()
-def view_maps(cameras, field, deformation, pipe, render, glass):
+def view_maps(cameras, field, deformation, render, glass):
     """Step 1-2 for `glass.support_views` views: per view the maps that steps 3-7 need, kept on the CPU."""
     views = sample_views(cameras, glass.support_views)
     position = {id(cam): i for i, cam in enumerate(cameras)}
     maps = []
     for cam in views:
-        out = render(cam, field, deformation, pipe, surface=True)
+        out = render(cam, field, deformation, surface=True)
         mask = cam.glass_mask[0] & cam.valid_mask[0]
         static = static_glass(cam, neighbours_of(cameras, position[id(cam)]), out['surface_depth'][0], out['surface_alpha'][0], glass.static_vote)
         ring = dilate(mask, glass.ring_outer) & ~dilate(mask, glass.ring_inner) & cam.valid_mask[0] & (out['alpha'][0] >= 0.5) & (out['depth'][0] > 0)
@@ -316,7 +316,7 @@ def extract_patches(cameras, field, deformation, pipe, glass, render, extent, se
     cameras; info: sample counts, the static-glass share, accepted and rejected candidates, and `static` ({image_name:
     (H, W) bool}) for the quality check. Deterministic for a seed.
     """
-    maps = view_maps(cameras, field, deformation, pipe, render, glass)
+    maps = view_maps(cameras, field, deformation, render, glass)
     glass_points, ring_points = collect_samples(maps, max(200, glass.plane_max_points // len(maps)), seed)
     info = {'samples': int(len(glass_points)), 'ring_samples': int(len(ring_points)), 'views': len(maps),
             'static_share': float(sum(int(m['static'].sum()) for m in maps) / max(sum(int(m['mask'].sum()) for m in maps), 1)),

@@ -36,11 +36,8 @@ def test_train_runs_the_chain_and_skips_finished_steps(synthetic_scene, tmp_path
             '--reflection_args', '--lambda_motion 0.05'] + TINY
     train.main(argv)
     for path in ('config.json', 'interface/latest.pth', 'glass_geometry.json', 'reflection/latest.pth', 'results.json', 'test/ours_60/renders',
-                 'sweep/summary.json', 'joint/interface.pth', 'joint/reflection.pth'):  # Step 4: the default 'sweep' chain
+                 'joint/interface.pth', 'joint/reflection.pth'):
         assert os.path.exists(os.path.join(model, path)), path
-    config = json.load(open(os.path.join(model, 'config.json')))
-    assert config['separation'] == 'sweep' and config['interface_primitive'] == 'hybrid'
-    assert json.load(open(os.path.join(model, 'sweep', 'summary.json')))['iteration'] == 30  # Phase I-a = sweep_at x 60
     assert json.load(open(os.path.join(model, 'glass_geometry.json')))['source'] == os.path.abspath(known_geometry(tmp_path, synthetic_scene))
     import train_joint
 

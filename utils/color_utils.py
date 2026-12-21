@@ -1,22 +1,6 @@
 import torch
 
 
-def dot(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
-    return torch.sum(x * y, -1, keepdim=True)
-
-
-def reflect(x: torch.Tensor, n: torch.Tensor) -> torch.Tensor:
-    return 2 * dot(x, n) * n - x
-
-
-def length(x: torch.Tensor, eps: float = 1e-20) -> torch.Tensor:
-    return torch.sqrt(torch.clamp(dot(x, x), min=eps))  # Clamp to avoid nan gradients because grad(sqrt(0)) = NaN
-
-
-def safe_normalize(x: torch.Tensor, eps: float = 1e-20) -> torch.Tensor:
-    return x / length(x, eps)
-
-
 def linear2srgb(tensor_0to1):
     srgb_linear_thres = 0.0031308
     srgb_linear_coeff = 12.92

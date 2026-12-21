@@ -12,7 +12,6 @@ Values that the framework does not fix are implementation choices, listed in doc
 
 import json
 import os
-import sys
 from argparse import ArgumentParser, Namespace
 
 
@@ -50,31 +49,19 @@ class ModelParams(ParamGroup):
         self._model_path = ''
         self._resolution = 1  # downsampling factor of the COLMAP images
         self.data_device = 'cpu'  # where the uint8 images wait between iterations: cpu (host RAM) or cuda
-        self.clean_images = 'clean_image'  # clean targets, under <scene>/colmap/ (aligned) or <scene>/
         self.init_points = 80000  # SfM points kept to initialize G_I (0 keeps all)
         self.sh_degree = 3
         self.seed = 0
         # Deformation MLPs D_I and D_R (Eq. 1), canonical-space deformation of Yang et al. (their 8 x 256 network,
-        # 10 / 6 encoding frequencies, input re-injected halfway). Models trained before deform_skip existed load
-        # without the skip (scene/deformation.py).
+        # 10 / 6 encoding frequencies, input re-injected halfway).
         self.deform_depth = 8
         self.deform_width = 256
         self.deform_xyz_freqs = 10
         self.deform_time_freqs = 6
-        self.deform_skip = True
         self.max_interface_points = 1000000
-        # Step 1: 'hybrid' = 3D Gaussians (gsplat) with a flattened glass layer; 'surfel' = 2D disks (models before Step 1).
-        self.interface_primitive = 'hybrid'
-        # Step 4: 'sweep' = Phase I fits the original images, then (Phase I-b) inside the glass a confidence blend of
-        # the image and the plane-sweep target, with a joint stage after Phase II; 'clean' = Phase I fits the
-        # reflection-removed images and stays frozen (models before Step 4). 'residual' (2026-11-29) = Phase I fits the
-        # original images only (no plane sweep, no static penalty: the Phase I of the no-separation ablation); Phase II
-        # adds G_R with a per-plane alpha gate (alpha_gate_init); the joint stage pulls B toward the plane-sweep
-        # transmission with a weight ramped from 0 to lambda_sep (0: never).
-        self.separation = 'sweep'
         # Phase I ablations. They are part of the model, so they are stored with it and apply to every later step.
-        # no separation: one field fits the original images, no Phase II. With separation 'sweep' no clean images are
-        # read anyway; the flag then turns off the plane sweep of Phase I-b (the name dates from the 'clean' design).
+        # no separation: one field fits the original images, no Phase II (the name dates from an earlier
+        # design that trained on reflection-removed images).
         self.ignore_clean_images = False
         self.ablate_factorization = False  # no occupancy: the interface has a single opacity (p = 1)
         self.static_interface = False  # no D_I: G_I does not move over time
@@ -83,12 +70,7 @@ class ModelParams(ParamGroup):
 
 class PipelineParams(ParamGroup):
     def __init__(self, parser):
-        self.depth_ratio = 0.0  # 2DGS depth: 0 = expected depth, 1 = median depth
-        self.tile_size = 16  # reflected-ray renderer tiles
-        self.ray_cutoff = 3.5  # Mahalanobis radius of a reflection Gaussian
-        self.ray_epsilon = 0.0001  # offset of a reflected ray start from its glass hit, world units
-        self.max_tile_entries = 64000000  # (Gaussian, tile) pairs of one reflected-ray render; an error if exceeded
-        self.debug = False
+        self.ray_epsilon = 0.0001  # nearest glass hit counted, and offset of the G_R seeds from it, world units
         super().__init__(parser, 'Rendering')
 
 
@@ -117,23 +99,17 @@ class InterfaceOptimizationParams(ParamGroup):
         self.time_noise = 0.1  # std of the noise added to t, in frame intervals (Yang et al.); 0 disables it
         self.time_noise_until = 20000  # the noise decays linearly to 0 at this iteration
         self.densify_from_iter = 500
-        # 20000 (2026-11-23, was 15000): densification and glass-layer promotion continue 5k iterations into Phase I-b,
-        # so the interface can add Gaussians for the transmission the plane-sweep target reveals (Phase I-a ends at 15k).
+        # Also ends glass-layer promotion. 20000 is the value of the main run (3DGS: 15000).
         self.densify_until_iter = 20000
         self.densification_interval = 100
         self.densify_grad_threshold = 0.0002
-        self.min_presence = 0.005  # prune disks whose occupancy falls below this
-        self.presence_reset_interval = 3000  # clamp the occupancy to 0.01 (2DGS/3DGS opacity reset); 0 disables it
-        self.max_screen_size = 20  # pixels; after the first reset, larger disks are pruned
-        # Step 1 hybrid field: every flat_interval iterations (from surface_from_iter while densifying), Gaussians that
+        self.min_presence = 0.005  # prune Gaussians whose occupancy falls below this
+        self.presence_reset_interval = 3000  # clamp the occupancy to 0.01 (3DGS opacity reset); 0 disables it
+        self.max_screen_size = 20  # pixels; after the first reset, larger Gaussians are pruned
+        # Glass layer: every flat_interval iterations (from surface_from_iter while densifying), Gaussians that
         # contribute to the glass map in flat_views sampled views and whose smallest scale < flat_ratio x the middle
         # one become glass-layer disks.
         self.flat_interval = 500
-        # Step 4 (separation 'sweep'): Phase I-a runs sweep_at x iterations on the original images, then glass
-        # extraction and the plane sweep; Phase I-b continues with the sweep and lambda_static x mean |delta mu| / extent
-        # for Gaussians behind a glass support (the transmission is static).
-        self.sweep_at = 0.5
-        self.lambda_static = 1.0
         self.flat_views = 4
         self.flat_ratio = 0.1
         self.test_interval = 5000
@@ -178,20 +154,8 @@ class GlassParams(ParamGroup):
         super().__init__(parser, 'Glass patches')
 
 
-class SweepParams(ParamGroup):
-    """Step 4a plane sweep (sweep.py, utils/parallax.py)."""
-
-    def __init__(self, parser):
-        self.sweep_hypotheses = 64  # depths, uniform in inverse depth from the glass plane to sweep_far
-        self.sweep_far = 20.0  # x scene extent
-        self.sweep_offsets = '2,4,6,8'  # neighbouring training frames at +- these offsets
-        self.sweep_percentile = 0.2  # the low-percentile composite (target and NCC reference)
-        self.sweep_window = 7  # NCC window, pixels
-        super().__init__(parser, 'Plane sweep')
-
-
 class ReflectionParams(ParamGroup):
-    """Phase II model: Sec. 3 (rays, virtual camera, Fresnel weight) and its ablations."""
+    """Phase II model: the reflection field, the Fresnel weight and their ablations."""
 
     def __init__(self, parser):
         self.max_reflection_points = 500000
@@ -200,19 +164,13 @@ class ReflectionParams(ParamGroup):
         self.eta_glass = 1.5
         self.pure_fresnel = False  # h_psi = 0 (Eq. 11 without the learned correction)
         self.optical_bound = 0.0  # > 0 bounds h_psi to +-bound with tanh; 0 = unbounded, as in Eq. (11)
-        # 'raster': gsplat renders the field mirrored across each glass plane with the real camera (exact for planar
-        # glass, no tile budget); 'rays': the per-pixel reflected-ray kernel. The pinhole ablation always uses rays.
-        self.reflection_renderer = 'raster'
-        # Step 3: alpha = w * sigmoid(logit F_k + h_psi) ('sigmoid') or Eq. (11)'s clip(F + h_psi) ('clip'); F0 learnable
-        # per glass plane, initialised at the two-surface pane value (--no_learn_f0 keeps the fixed Schlick F0).
-        self.alpha_form = 'sigmoid'
+        # Step 3: alpha = w * sigmoid(logit F_k + h_psi); F0 learnable per glass plane, initialised at the two-surface
+        # pane value (--no_learn_f0 keeps the fixed Schlick F0).
         self.learn_f0 = True
-        # Residual separation: alpha x s_k, a learnable gate per glass plane starting here. < 0: 0.5 for separation
-        # 'residual', no gate otherwise; 0: no gate. Needs learn_f0 (the gate lives in the F0 module).
-        self.alpha_gate_init = -1.0
+        # alpha x s_k, a learnable gate per glass plane starting here; 0: no gate. Needs learn_f0 (the gate lives in
+        # the F0 module).
+        self.alpha_gate_init = 0.5
         # Ablations of Phase II.
-        self.ablate_virtual_camera = False  # G_R is queried along the unreflected real rays
-        self.pinhole_virtual_camera = False  # rays start at the Eq. (9b) pose c_v instead of each glass hit
         self.ablate_fresnel = False  # alpha is one learned constant on the glass instead of F(theta) + h_psi
         self.static_reflection = False  # no D_R: G_R does not move over time
         super().__init__(parser, 'Phase II model')
@@ -244,20 +202,15 @@ class ReflectionOptimizationParams(ParamGroup):
         self.densify_from_iter = 500
         self.densify_until_iter = 15000
         self.densification_interval = 100
-        self.densify_grad_threshold = 0.00002  # on 3D position gradients x scene extent (both reflection renderers)
+        self.densify_grad_threshold = 0.00002  # on 3D position gradients x scene extent
         self.min_presence = 0.005
         self.presence_reset_interval = 3000
         self.cache_views = 32  # frozen direct renders kept in host RAM
-        # Step 4b joint stage (separation 'sweep'): joint_fraction x iterations more, B, G_R, D_I, D_R and alpha
+        # Joint stage: joint_fraction x iterations more, B, G_R, D_I, D_R and alpha
         # together; B's gradient on the glass scaled by 1 - w (1 - s), s ramping from joint_gate to 1.
         self.joint_fraction = 0.3
         self.joint_gate = 0.1
-        self.gate_lr = 0.01  # the per-plane alpha gate (residual separation); 10x optical_lr so it can open or close in a few hundred steps
-        # Residual separation, joint stage: lambda_sep(t) (1 - c) |B - T~| on the glass (T~, c: the plane sweep of the
-        # final Phase I), lambda_sep(t) ramping linearly from 0 to lambda_sep; 1 = the strength of Phase I-b's sweep
-        # term in the 'sweep' design. The static-transmission penalty ramps with it (lambda_static x lambda_sep(t)).
-        # 0: neither (B may keep the reflection).
-        self.lambda_sep = 0.0
+        self.gate_lr = 0.01  # the per-plane alpha gate; 10x optical_lr so it can open or close in a few hundred steps
         self.test_interval = 5000
         self.checkpoint_interval = 5000
         self.report_interval = 100
@@ -276,20 +229,18 @@ def save_config(path, *namespaces):
         json.dump(values, f, indent=2)
 
 
-ARCHITECTURE = ('sh_degree', 'deform_depth', 'deform_width', 'deform_xyz_freqs', 'deform_time_freqs', 'deform_skip', 'interface_primitive',
-                'separation', 'ignore_clean_images', 'ablate_factorization', 'static_interface')
-# What a setting meant in configs saved before it existed (Step 0: no skip; Step 1: 2D disks; Step 4: clean images).
-LEGACY_DEFAULTS = {'deform_skip': False, 'interface_primitive': 'surfel', 'separation': 'clean'}
+ARCHITECTURE = ('sh_degree', 'deform_depth', 'deform_width', 'deform_xyz_freqs', 'deform_time_freqs',
+                'ignore_clean_images', 'ablate_factorization', 'static_interface')
 
 
 def saved_architecture(model_path):
-    """{name: value} of the architecture settings of a trained model (legacy meanings for missing ones), or None."""
+    """{name: value} of the architecture settings of a trained model, or None."""
     path = os.path.join(model_path, MODEL_CONFIG)
     if not os.path.exists(path):
         return None
     with open(path) as f:
         saved = json.load(f)
-    return {k: saved.get(k, LEGACY_DEFAULTS.get(k)) for k in ARCHITECTURE if k in saved or k in LEGACY_DEFAULTS}
+    return {k: saved[k] for k in ARCHITECTURE if k in saved}
 
 
 def load_model_args(model_args: Namespace) -> Namespace:
@@ -302,6 +253,8 @@ def load_model_args(model_args: Namespace) -> Namespace:
         raise FileNotFoundError(f'{path} not found: train Phase I first (train_interface.py -m {model_args.model_path})')
     with open(path) as f:
         saved = json.load(f)
+    if saved.get('separation') == 'clean':
+        raise ValueError(f'{path}: this model was trained on reflection-removed images (--separation clean), which this code no longer supports')
     given = {k: v for k, v in vars(model_args).items() if v is not None and k != 'model_path'}
     architecture = ARCHITECTURE
     changed = [k for k in architecture if k in given and given[k] != saved.get(k) and not (isinstance(given[k], bool) and not given[k])]
@@ -310,7 +263,3 @@ def load_model_args(model_args: Namespace) -> Namespace:
     saved.update({k: v for k, v in given.items() if not (isinstance(v, bool) and not v)})
     saved['model_path'] = model_args.model_path
     return Namespace(**saved)
-
-
-def command_line():
-    return ' '.join(sys.argv)

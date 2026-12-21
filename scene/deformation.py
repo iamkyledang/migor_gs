@@ -40,16 +40,9 @@ class Deformation(nn.Module):
         self.register_buffer('time_freqs', 2.0 ** torch.arange(args.deform_time_freqs))
         in_dim = 3 * (1 + 2 * args.deform_xyz_freqs) + 1 + 2 * args.deform_time_freqs
         width, depth = args.deform_width, args.deform_depth
-        # Yang et al. feed the encoded input again halfway through the trunk. Models saved before this option existed
-        # have no `deform_skip` in their config and keep the plain trunk.
-        self.skip = depth // 2 if getattr(args, 'deform_skip', False) and 0 < depth // 2 < depth else None
-        if self.skip is None:
-            layers = []
-            for i in range(depth):
-                layers += [nn.Linear(in_dim if i == 0 else width, width), nn.ReLU()]
-            self.trunk = nn.Sequential(*layers)
-        else:
-            self.layers = nn.ModuleList(nn.Linear(in_dim if i == 0 else width + (in_dim if i == self.skip else 0), width) for i in range(depth))
+        # Yang et al. feed the encoded input again halfway through the trunk (a one-layer network has no such layer).
+        self.skip = depth // 2 or None
+        self.layers = nn.ModuleList(nn.Linear(in_dim if i == 0 else width + (in_dim if i == self.skip else 0), width) for i in range(depth))
         self.head = nn.Linear(width, 3 + 4 + scale_dim)
         nn.init.zeros_(self.head.weight)
         nn.init.zeros_(self.head.bias)
@@ -61,8 +54,6 @@ class Deformation(nn.Module):
         return torch.cat([x, phase.sin().flatten(-2), phase.cos().flatten(-2)], -1)
 
     def _features(self, encoded):
-        if self.skip is None:
-            return self.trunk(encoded)
         h = encoded
         for i, layer in enumerate(self.layers):
             h = torch.relu(layer(torch.cat([h, encoded], -1) if i == self.skip else h))

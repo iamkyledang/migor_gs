@@ -26,7 +26,7 @@ def make(cls, n=64, **kwargs):
 
 def test_interface_renders_with_occupancy_times_opacity():
     field = make(InterfaceField)
-    assert 'occupancy' in field.PARAMS and field.get_scaling.shape[1] == 2
+    assert 'occupancy' in field.PARAMS and 'flat' in field.PARAMS and field.get_scaling.shape[1] == 3
     torch.testing.assert_close(field.get_effective_opacity, field.get_occupancy * field.get_opacity)
     assert torch.allclose(field.get_occupancy, torch.full_like(field.get_occupancy, InterfaceField.INIT_OCCUPANCY))
     plain = make(InterfaceField, factorized=False)
@@ -84,12 +84,11 @@ def test_deformation_starts_as_identity_and_static_never_moves():
     assert static.optimizer is None
 
 
-def test_skip_deformation_starts_as_identity_and_old_configs_keep_the_plain_trunk():
+def test_skip_deformation_starts_as_identity():
     field = make(InterfaceField, n=16)
-    skip_net = SimpleNamespace(**vars(NET), deform_skip=True)
-    skip_net.deform_depth = 4
-    deformation = Deformation(2, skip_net, center=torch.zeros(3), extent=2.0).cuda()
-    assert deformation.skip == 2 and not hasattr(deformation, 'trunk')
+    skip_net = SimpleNamespace(**{**vars(NET), 'deform_depth': 4})
+    deformation = Deformation(3, skip_net, center=torch.zeros(3), extent=2.0).cuda()
+    assert deformation.skip == 2
     xyz, _, scale = deformation(field, 0.3, time_offset=0.05)
     torch.testing.assert_close(xyz, field.get_xyz)
     torch.testing.assert_close(scale, field.get_scaling)
@@ -98,8 +97,6 @@ def test_skip_deformation_starts_as_identity_and_old_configs_keep_the_plain_trun
     moved, _, _ = deformation(field, 0.3)
     moved.sum().backward()
     assert all(layer.weight.grad is not None for layer in deformation.layers)  # every layer, the re-injected one included
-    old = Deformation(2, NET).cuda()  # a config saved before deform_skip existed
-    assert old.skip is None and hasattr(old, 'trunk')
 
 
 def test_time_noise_decays_to_zero():
@@ -115,7 +112,7 @@ def test_time_noise_decays_to_zero():
 def test_checkpoint_resume_continues_exactly(tmp_path):
     torch.manual_seed(1)
     field = make(InterfaceField, n=40)
-    deformation = Deformation(2, NET).cuda()
+    deformation = Deformation(3, NET).cuda()
     deformation.training_setup(1e-3)
 
     def step(f, d, time):
@@ -133,7 +130,7 @@ def test_checkpoint_resume_continues_exactly(tmp_path):
 
     state = load_checkpoint(path)
     resumed = InterfaceField(1)
-    resumed_deformation = Deformation(2, NET)
+    resumed_deformation = Deformation(3, NET)
     restore_phase(state, resumed, resumed_deformation, opt=OPT, deform_lr=1e-3)
     restore_rng_state(state)
     step(resumed, resumed_deformation, 0.7)
@@ -141,7 +138,7 @@ def test_checkpoint_resume_continues_exactly(tmp_path):
     torch.testing.assert_close(resumed_deformation.head.weight, deformation.head.weight)
 
     frozen = InterfaceField(1)
-    frozen_deformation = Deformation(2, NET)
+    frozen_deformation = Deformation(3, NET)
     restore_phase(state, frozen, frozen_deformation)
     assert frozen.optimizer is None and not frozen.get_xyz.requires_grad
     assert not any(p.requires_grad for p in frozen_deformation.parameters())

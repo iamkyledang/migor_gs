@@ -6,23 +6,16 @@ blend modules) train together on the original images; Phase I is no longer froze
 
 w is the soft-gating weight of the glass (1 in a support, the glass map in its band, 0 elsewhere): off the glass B
 trains freely, on the glass its gradient starts at joint_gate and ramps linearly to 1 over the stage, so R explains
-the glass residual first. Losses: those of Phase II (image, D-SSIM, motion, optical) on the composite, plus the
-static-transmission penalty of Phase I-b. No densification. The glass planes, the first-hit geometry and the
-occlusion test stay those of the cached Phase II direct pass (they are fixed by the framework).
-
-Residual separation (2026-11-29, separation 'residual'; Phase I fitted the original images only): with lambda_sep > 0
-the plane-sweep term of Phase I-b moves here, on the live (ungated) B, ramped over the stage:
-
-    L_sep = lambda_sep * (step / total) * mean_valid((1 - c) |B - T~|)      (c, T~: sweep.py of the final Phase I)
-
-and the static-transmission penalty is scaled by the same ramp (lambda_static * lambda_sep * step / total). With
-lambda_sep = 0 neither applies: B may keep the reflection and G_R explains only what B cannot.
+the glass residual first. Losses: those of Phase II (image, D-SSIM, motion, optical) on the composite.
+No densification. The glass planes, the first-hit geometry and the occlusion test stay those of the cached Phase II
+direct pass (they are fixed by the framework). Nothing else constrains B: it may keep the reflection, and G_R explains
+only what B cannot.
 
 Memory: the previous frame of the motion loss is rendered without gradients, so only one frame keeps activations.
 
-    python train_joint.py -m <model> [--joint_fraction 0.3] [--joint_gate 0.1] [--lambda_sep 1.0]
+    python train_joint.py -m <model> [--joint_fraction 0.3] [--joint_gate 0.1]
 
-Needs <model>/interface/, glass_geometry.json and reflection/ (Phase II); with --lambda_sep > 0 also sweep/ (sweep.py).
+Needs <model>/interface/, glass_geometry.json and reflection/ (Phase II).
 Writes <model>/joint/{interface.pth, reflection.pth} (the same format as the phase checkpoints; render.py prefers
 them) and training.jsonl.
 """
@@ -42,12 +35,9 @@ from gaussian_renderer.composition import blend_parameter_groups
 from scene import Scene
 from scene.deformation import Deformation
 from scene.gaussian_model import interface_field
-from sweep import load_sweep, sweep_summary
-from train_interface import sweep_maps
 from train_reflection import build_reflection, previous_frames, reflection_losses
 from utils.checkpoint_utils import load_checkpoint, restore_phase, save_checkpoint
-from utils.glass_geometry import behind_glass, first_hit
-from utils.losses import in_loss_space
+from utils.glass_geometry import first_hit
 from utils.model_io import direct_pass_for, load_glass, occlusion_settings
 from utils.run_utils import TrainingLog, ViewSampler, seed_everything
 
@@ -73,15 +63,15 @@ def training(model_args, opt, resume=True, quiet=False):
         interface_opt = Namespace(**json.load(f))
     with open(os.path.join(root, 'reflection', 'config.json')) as f:
         reflection_config = Namespace(**json.load(f))
-    params = pipe = reflection_config  # Phase II model and pipeline settings (renderer, alpha form, ray epsilon) as trained
+    params = pipe = reflection_config  # Phase II model and pipeline settings (renderer, ray epsilon) as trained
     total = joint_iterations(reflection_config.iterations, opt.joint_fraction)
     save_config(os.path.join(folder, 'config.json'), opt, Namespace(joint_iterations=total))
 
-    scene = Scene(model_args, load_clean=False)
+    scene = Scene(model_args)
     patches, glass_record = load_glass(model_args)
     settings = glass_record.get('settings', {'ablate_occlusion': True})
-    field, scale_dim = interface_field(model_args)
-    deformation = Deformation(scale_dim, model_args, scene.center, scene.extent, static=model_args.static_interface)
+    field = interface_field(model_args)
+    deformation = Deformation(3, model_args, scene.center, scene.extent, static=model_args.static_interface)
     reflection, reflection_deformation, optical, constant, reflectance = build_reflection(model_args, params, scene, len(patches))
     blend = {'optical': optical, 'constant': constant, 'reflectance': reflectance}
     joint_interface, joint_reflection = os.path.join(folder, 'interface.pth'), os.path.join(folder, 'reflection.pth')
@@ -89,9 +79,9 @@ def training(model_args, opt, resume=True, quiet=False):
     interface_state = load_checkpoint(joint_interface if resuming else os.path.join(root, 'interface', 'latest.pth'))
     reflection_state = load_checkpoint(joint_reflection if resuming else os.path.join(root, 'reflection', 'latest.pth'))
     # The cached direct pass of the field as Phase II saw it: first-hit geometry, occluders and the glass map.
-    frozen, frozen_deformation = interface_field(model_args)[0], Deformation(scale_dim, model_args, scene.center, scene.extent, static=model_args.static_interface)
+    frozen, frozen_deformation = interface_field(model_args), Deformation(3, model_args, scene.center, scene.extent, static=model_args.static_interface)
     restore_phase(load_checkpoint(os.path.join(root, 'interface', 'latest.pth')), frozen, frozen_deformation)
-    direct_pass = direct_pass_for(frozen, frozen_deformation, pipe, patches, settings, opt.cache_views)
+    direct_pass = direct_pass_for(frozen, frozen_deformation, patches, settings, opt.cache_views)
 
     restore_phase(interface_state, field, deformation, interface_opt, interface_opt.deform_lr * 0.01)
     restore_phase(reflection_state, reflection, reflection_deformation, opt, opt.deform_lr * 0.01)
@@ -104,42 +94,25 @@ def training(model_args, opt, resume=True, quiet=False):
     for name, module in blend.items():
         if module is not None:
             module.load_state_dict(reflection_state['modules'][name])
-    blend_groups = blend_parameter_groups(blend, opt.optical_lr, getattr(opt, 'gate_lr', opt.optical_lr))
+    blend_groups = blend_parameter_groups(blend, opt.optical_lr, opt.gate_lr)
     blend_optimizer = torch.optim.Adam(blend_groups) if blend_groups else None
     start = reflection_state.get('joint_iteration', 0) if resuming else 0
-
-    # Residual separation: the plane sweep of the final Phase I pulls B toward the transmission with lambda_sep(t), and
-    # the static-transmission penalty ramps with it; lambda_sep = 0 turns both off (B may keep the reflection).
-    residual = getattr(model_args, 'separation', None) == 'residual'
-    sweep = {}
-    if opt.lambda_sep > 0:
-        summary = sweep_summary(root)
-        if summary is None:
-            raise SystemExit(f'--lambda_sep {opt.lambda_sep} needs the plane sweep: run  python sweep.py -m {root}  first')
-        sweep = load_sweep(root)
-        print(f'[joint] lambda_sep ramps 0 -> {opt.lambda_sep:g}: plane sweep of Phase I iteration {summary["iteration"]}, {len(sweep)} views')
-
-    def separation_weight(step):
-        return opt.lambda_sep * step / total
 
     def render(cam, s_glass, grad=True):
         direct = direct_pass(cam)
         with torch.set_grad_enabled(grad):
             deformed = deformation(field, cam.time)
-            live = render_interface(cam, field, deformation, pipe, deformed=deformed)['direct']
+            live = render_interface(cam, field, deformation, deformed=deformed)['direct']
             geometry = first_hit(cam, patches, pipe.ray_epsilon, occlusion_settings(settings, direct), direct.get('glass_map'))
             direct = {**direct, 'direct': gate(live, geometry['weight'][None], s_glass)}
             out = render_composite(cam, direct, reflection, reflection_deformation, patches, settings, params, pipe, optical, constant,
                                    reflectance=reflectance)
-            out['interface_centers'] = deformed[0]
-            out['live_direct'] = live  # B itself (ungated), for the residual separation term
             return out
 
     log = TrainingLog(folder)
     cameras = scene.getTrainCameras()
     sampler = ViewSampler(cameras)
     previous_of = previous_frames(cameras)
-    margin = 0.01 * scene.extent
     progress = tqdm(range(start + 1, total + 1), desc='Joint', initial=start, total=total, disable=quiet)
     for step in progress:
         s_glass = opt.joint_gate + (1 - opt.joint_gate) * step / total
@@ -151,20 +124,6 @@ def training(model_args, opt, resume=True, quiet=False):
             with torch.no_grad():
                 previous = render(previous_cam, s_glass, grad=False)
         losses = reflection_losses(out, cam, opt, previous, previous_cam, learned_correction=optical is not None)
-        weight_sep = separation_weight(step)
-        record = sweep.get(cam.image_name)
-        if weight_sep > 0 and record is not None:  # (1 - c) |B - T~|, averaged like Phase I-b's sweep term
-            confidence, swept = sweep_maps(record, cam, opt.loss_space)
-            error = (1 - confidence) * (in_loss_space(out['live_direct'], opt.loss_space) - swept).abs()
-            losses['separation'] = weight_sep * (error.sum(0, keepdim=True) * cam.valid_mask).sum() / cam.valid_mask.sum().clamp_min(1)
-        lambda_static = getattr(interface_opt, 'lambda_static', 0.0)
-        if residual:  # the static penalty is a separation pressure too: it ramps with lambda_sep(t)
-            lambda_static = lambda_static * weight_sep
-        if lambda_static > 0:
-            behind = behind_glass(field.get_xyz.detach(), patches, margin)
-            if behind.any():
-                centers = out['interface_centers']
-                losses['static'] = lambda_static * (centers[behind] - field.get_xyz[behind]).norm(dim=-1).mean() / scene.extent
         loss = sum(losses.values())
         if not torch.isfinite(loss):
             raise RuntimeError(f'joint loss is not finite at step {step}; the last checkpoint is intact')

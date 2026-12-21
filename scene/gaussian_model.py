@@ -1,7 +1,7 @@
 """
 The two canonical Gaussian fields of MIGOR-GS (Sec. 1):
 
-    G_I^0 = {(mu_i, q_i, s_i^(2), p_i, o_i, a_i)}   InterfaceField: 2D disks, occupancy p and opacity o, rendered with p * o
+    G_I^0 = {(mu_i, q_i, s_i^(3), p_i, o_i, a_i)}   InterfaceField: occupancy p and opacity o, rendered with p * o
     G_R^0 = {(mu_j, q_j, s_j^(3), o_j, a_j)}        ReflectionField: 3D ellipsoids, rendered with o
 
 The fields have independent parameters and optimizers. `GaussianField` holds what does not depend on the primitive
@@ -25,7 +25,6 @@ from utils.sh_utils import RGB2SH
 
 
 class GaussianField:
-    SCALE_DIM = 3
     PARAMS = ('xyz', 'f_dc', 'f_rest', 'opacity', 'scaling', 'rotation')  # stored as self._<name>
     INIT_OPACITY = 0.1
     INIT_SCALE_FACTOR = 1.0  # multiplies the squared nearest-neighbor distance used for the initial scale
@@ -105,7 +104,7 @@ class GaussianField:
             'f_dc': features[:, :, 0:1].transpose(1, 2).contiguous(),
             'f_rest': features[:, :, 1:].transpose(1, 2).contiguous(),
             'opacity': inverse_sigmoid(self.INIT_OPACITY * torch.ones((num_points, 1), device='cuda')),
-            'scaling': torch.log(torch.sqrt(dist2))[..., None].repeat(1, self.SCALE_DIM),
+            'scaling': torch.log(torch.sqrt(dist2))[..., None].repeat(1, 3),
             'rotation': self._initial_rotation(num_points),
         }
         initial.update(self._initial_extra_params(num_points))
@@ -261,7 +260,7 @@ class GaussianField:
     # ------------------------------------------------------------------ densification (3DGS schedule)
 
     def add_densification_stats(self, gradient_norm, visible):
-        """Accumulate a per-Gaussian positional gradient norm (screen space for disks, world space for rays)."""
+        """Accumulate a per-Gaussian positional gradient norm (screen space for G_I, world space for G_R)."""
         self.xyz_gradient_accum[visible] += gradient_norm[visible]
         self.denom[visible] += 1
 
@@ -274,8 +273,6 @@ class GaussianField:
             param = getattr(self, '_' + name)[selected]
             new[name] = param.repeat(N, *([1] * (param.dim() - 1)))
         stds = self.get_scaling[selected].repeat(N, 1)
-        if self.SCALE_DIM == 2:  # a disk has no extent along its normal
-            stds = torch.cat([stds, torch.zeros_like(stds[:, :1])], dim=-1)
         samples = torch.normal(mean=torch.zeros_like(stds), std=stds)
         rotations = build_rotation(self._rotation[selected]).repeat(N, 1, 1)
         new['xyz'] = torch.bmm(rotations, samples.unsqueeze(-1)).squeeze(-1) + self.get_xyz[selected].repeat(N, 1)
@@ -331,21 +328,43 @@ class GaussianField:
         self._replace_in_optimizer(inverse_sigmoid(torch.clamp_max(value, ceiling)), name)
 
 
+def rotation_to_quaternion(matrix):
+    """(N, 3, 3) proper rotations -> (N, 4) unit quaternions (w, x, y, z), the convention of build_rotation."""
+    m = matrix
+    trace = m[:, 0, 0] + m[:, 1, 1] + m[:, 2, 2]
+    candidates = torch.stack([
+        torch.stack([1 + trace, m[:, 2, 1] - m[:, 1, 2], m[:, 0, 2] - m[:, 2, 0], m[:, 1, 0] - m[:, 0, 1]], -1),
+        torch.stack([m[:, 2, 1] - m[:, 1, 2], 1 + m[:, 0, 0] - m[:, 1, 1] - m[:, 2, 2], m[:, 0, 1] + m[:, 1, 0], m[:, 0, 2] + m[:, 2, 0]], -1),
+        torch.stack([m[:, 0, 2] - m[:, 2, 0], m[:, 0, 1] + m[:, 1, 0], 1 - m[:, 0, 0] + m[:, 1, 1] - m[:, 2, 2], m[:, 1, 2] + m[:, 2, 1]], -1),
+        torch.stack([m[:, 1, 0] - m[:, 0, 1], m[:, 0, 2] + m[:, 2, 0], m[:, 1, 2] + m[:, 2, 1], 1 - m[:, 0, 0] - m[:, 1, 1] + m[:, 2, 2]], -1),
+    ], 1)  # (N, 4 candidates, 4): the numerically best one has the largest norm
+    best = candidates.norm(dim=-1).argmax(1)
+    q = candidates[torch.arange(len(m), device=m.device), best]
+    return nn.functional.normalize(q, dim=-1)
+
+
 class InterfaceField(GaussianField):
     """
-    G_I^0: 2D Gaussian disks with occupancy p (soft presence) and opacity o (given presence). The direct pass uses
-    p * o, as in RT-Splatting's 2DGS renderer. `factorized=False` is the ablation without the factorization: p = 1
-    for every disk and a single opacity plays both roles.
+    G_I^0: 3D Gaussians with occupancy p (soft presence) and opacity o (given presence); the direct pass uses p * o.
+    `factorized=False` is the ablation without the factorization: p = 1 and a single opacity plays both roles.
+
+    The glass layer is made of flattened Gaussians ("disks").
+    `flat` (an extra per-Gaussian value, never optimized) marks the glass-layer disks. A Gaussian is promoted once
+    (`promote_flat`), when its smallest scale is below `ratio` x its middle scale and it contributes to the glass map
+    (present, transparent, on the first surface inside a glass mask). Its axes are then permuted cyclically (a proper
+    rotation) so the smallest one is the third, and its third scale is held at `FLAT_THICKNESS` x its smaller in-plane
+    scale. Its normal is the third axis. Other Gaussians stay 3D; their normal is their shortest axis (PGSR / GOF
+    convention) and their `flatness` 1 - s_min / s_mid weights the surface loss.
     """
 
-    SCALE_DIM = 2
     INIT_OPACITY = 0.5
     INIT_OCCUPANCY = 0.1
     INIT_SCALE_FACTOR = 0.1
+    FLAT_THICKNESS = 1e-3
 
-    def __init__(self, sh_degree, max_points=500_000, factorized=True):
+    def __init__(self, sh_degree, max_points=1_000_000, factorized=True):
         self.factorized = factorized
-        self.PARAMS = GaussianField.PARAMS + (('occupancy',) if factorized else ())
+        self.PARAMS = GaussianField.PARAMS + (('occupancy',) if factorized else ()) + ('flat',)
         super().__init__(sh_degree, max_points)
 
     @property
@@ -370,67 +389,16 @@ class InterfaceField(GaussianField):
         return nn.functional.normalize(torch.randn((num_points, 4), device='cuda'), dim=-1)
 
     def _initial_extra_params(self, num_points):
-        if not self.factorized:
-            return {}
-        return {'occupancy': inverse_sigmoid(self.INIT_OCCUPANCY * torch.ones((num_points, 1), device='cuda'))}
+        extra = {'flat': torch.zeros((num_points, 1), device='cuda')}
+        if self.factorized:
+            extra['occupancy'] = inverse_sigmoid(self.INIT_OCCUPANCY * torch.ones((num_points, 1), device='cuda'))
+        return extra
 
     def _learning_rates(self, opt):
-        rates = super()._learning_rates(opt)
+        rates = {**super()._learning_rates(opt), 'flat': 0.0}
         if self.factorized:
             rates['occupancy'] = opt.occupancy_lr
         return rates
-
-
-class ReflectionField(GaussianField):
-    """G_R^0: 3D Gaussian ellipsoids, independent of G_I; queried along the reflected rays (Sec. 3)."""
-
-    SCALE_DIM = 3
-    INIT_OPACITY = 0.1
-
-    def __init__(self, sh_degree, max_points=250_000):
-        super().__init__(sh_degree, max_points)
-
-
-def rotation_to_quaternion(matrix):
-    """(N, 3, 3) proper rotations -> (N, 4) unit quaternions (w, x, y, z), the convention of build_rotation."""
-    m = matrix
-    trace = m[:, 0, 0] + m[:, 1, 1] + m[:, 2, 2]
-    candidates = torch.stack([
-        torch.stack([1 + trace, m[:, 2, 1] - m[:, 1, 2], m[:, 0, 2] - m[:, 2, 0], m[:, 1, 0] - m[:, 0, 1]], -1),
-        torch.stack([m[:, 2, 1] - m[:, 1, 2], 1 + m[:, 0, 0] - m[:, 1, 1] - m[:, 2, 2], m[:, 0, 1] + m[:, 1, 0], m[:, 0, 2] + m[:, 2, 0]], -1),
-        torch.stack([m[:, 0, 2] - m[:, 2, 0], m[:, 0, 1] + m[:, 1, 0], 1 - m[:, 0, 0] + m[:, 1, 1] - m[:, 2, 2], m[:, 1, 2] + m[:, 2, 1]], -1),
-        torch.stack([m[:, 1, 0] - m[:, 0, 1], m[:, 0, 2] + m[:, 2, 0], m[:, 1, 2] + m[:, 2, 1], 1 - m[:, 0, 0] - m[:, 1, 1] + m[:, 2, 2]], -1),
-    ], 1)  # (N, 4 candidates, 4): the numerically best one has the largest norm
-    best = candidates.norm(dim=-1).argmax(1)
-    q = candidates[torch.arange(len(m), device=m.device), best]
-    return nn.functional.normalize(q, dim=-1)
-
-
-class HybridInterfaceField(InterfaceField):
-    """
-    Step 1 of docs/improvement_plan.md (2026-11-23): G_I as 3D Gaussians rendered by a 3DGS rasterizer (gsplat), with
-    the glass layer made of flattened Gaussians ("disks"). Every Gaussian has occupancy p and opacity o as before.
-
-    `flat` (an extra per-Gaussian value, never optimized) marks the glass-layer disks. A Gaussian is promoted once
-    (`promote_flat`), when its smallest scale is below `ratio` x its middle scale and it contributes to the glass map
-    (present, transparent, on the first surface inside a glass mask). Its axes are then permuted cyclically (a proper
-    rotation) so the smallest one is the third, and its third scale is held at `FLAT_THICKNESS` x its smaller in-plane
-    scale. Its normal is the third axis. Other Gaussians stay 3D; their normal is their shortest axis (PGSR / GOF
-    convention) and their `flatness` 1 - s_min / s_mid weights the surface loss.
-    """
-
-    SCALE_DIM = 3
-    FLAT_THICKNESS = 1e-3
-
-    def __init__(self, sh_degree, max_points=1_000_000, factorized=True):
-        super().__init__(sh_degree, max_points, factorized)
-        self.PARAMS = self.PARAMS + ('flat',)
-
-    def _initial_extra_params(self, num_points):
-        return {**super()._initial_extra_params(num_points), 'flat': torch.zeros((num_points, 1), device='cuda')}
-
-    def _learning_rates(self, opt):
-        return {**super()._learning_rates(opt), 'flat': 0.0}
 
     @property
     def is_flat(self):
@@ -475,10 +443,15 @@ class HybridInterfaceField(InterfaceField):
         return int(chosen.sum())
 
 
+class ReflectionField(GaussianField):
+    """G_R^0: 3D Gaussian ellipsoids, independent of G_I; seen straight through the glass."""
+
+    INIT_OPACITY = 0.1
+
+    def __init__(self, sh_degree, max_points=250_000):
+        super().__init__(sh_degree, max_points)
+
+
 def interface_field(model_args):
-    """(field, scale dimension of its deformation) of a model: the Step 1 hybrid field, or 2D disks for models trained
-    before it (configs without `interface_primitive`)."""
-    factorized = not model_args.ablate_factorization
-    if getattr(model_args, 'interface_primitive', 'surfel') == 'hybrid':
-        return HybridInterfaceField(model_args.sh_degree, model_args.max_interface_points, factorized), 3
-    return InterfaceField(model_args.sh_degree, model_args.max_interface_points, factorized), 2
+    """The (empty) G_I of a model."""
+    return InterfaceField(model_args.sh_degree, model_args.max_interface_points, not model_args.ablate_factorization)

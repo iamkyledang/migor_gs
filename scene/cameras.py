@@ -67,7 +67,6 @@ class Camera:
         size = (self.image_width, self.image_height)
         self.data_device = torch.device(data_device)
         self._original = self._store(load_rgb(info.image_path, size))
-        self._clean = self._store(load_rgb(info.clean_path, size)) if info.clean_path else None
         mask = load_mask(info.mask_path, size) if info.mask_path else np.zeros(size[::-1], bool)
         valid = resize_region(info.valid, size) if info.valid is not None else np.ones(size[::-1], bool)
         self._mask = torch.from_numpy(mask)[None].to(self.data_device)
@@ -97,24 +96,6 @@ class Camera:
     @property
     def original_linear(self):
         return srgb2linear(self.original_srgb)
-
-    @property
-    def has_clean(self):
-        return self._clean is not None
-
-    @property
-    def clean_srgb(self):
-        if self._clean is None:
-            raise ValueError(f'{self.image_name} has no clean image')
-        return self._decode(self._clean)
-
-    @property
-    def clean_linear(self):
-        return srgb2linear(self.clean_srgb)
-
-    def release_clean(self):
-        """Phase II never reads the clean targets; free them."""
-        self._clean = None
 
     @property
     def glass_mask(self):

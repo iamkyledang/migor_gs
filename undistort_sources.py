@@ -1,15 +1,14 @@
 """
-MIGOR-GS: bring the glass masks and clean images of a scene onto the undistorted COLMAP images.
+MIGOR-GS: bring the glass masks of a scene onto the undistorted COLMAP images.
 
-Masks (frames.json 'source_mask') and clean images (<scene>/clean_image/<split>/images/) are made on the source
+Masks (frames.json 'source_mask') are made on the source
 images <scene>/<split>/images/, which for VSGD and Wayve are the distorted originals. COLMAP's undistorted images
 differ in size and geometry, and the distorted camera model was not kept. For every COLMAP camera this script fits
 that model from SIFT matches between source and COLMAP images (utils/undistort_utils.py; radial for mildly distorted
 lenses such as VSGD, fisheye for wide-angle ones such as WayveScenes101, chosen automatically), checks that the warped
 source images line up with the COLMAP images, and writes:
 
-    <out>/colmap/masks/<stem>.png                         undistorted glass masks (read first by readMigorSceneInfo)
-    <out>/colmap/<clean_images>/<split>/images/<stem>.png  undistorted clean images (read before <scene>/<clean_images>)
+    <out>/colmap/masks/<stem>.png                         undistorted glass masks (read by readMigorSceneInfo)
     <out>/colmap/source_warp.json                          fitted distortion and alignment checks, per camera
     <out>/source_warp_preview/<stem>.jpg                   COLMAP image with mask contours: resized (red), warped (green)
 
@@ -29,7 +28,6 @@ import numpy as np
 from PIL import Image
 
 from scene.colmap_loader import read_extrinsics_binary, read_intrinsics_binary
-from scene.dataset_readers import find_clean_image
 from utils.undistort_utils import MODELS, build_remap, fit_distortion, local_shifts, match_points, psnr, warp
 
 
@@ -88,10 +86,9 @@ def mask_overlay(colmap_rgb, mask_resized, mask_warped):
 
 
 def main():
-    parser = ArgumentParser(description='Undistort the glass masks and clean images of a MIGOR-GS scene onto the COLMAP images')
+    parser = ArgumentParser(description='Undistort the glass masks of a MIGOR-GS scene onto the COLMAP images')
     parser.add_argument('-s', '--source_path', required=True, help='scene folder (holds colmap/, train/, test/)')
     parser.add_argument('--out', default=None, help='output root, default the scene itself')
-    parser.add_argument('--clean_images', default='clean_image', help='clean image root, relative to the scene')
     parser.add_argument('--fit_frames', type=int, default=10, help='frames per camera used to fit the distortion')
     parser.add_argument('--check_frames', type=int, default=6, help='frames per camera used to check the alignment')
     parser.add_argument('--max_residual', type=float, default=1.0, help='refuse to write when the median match residual (px) is larger')
@@ -104,7 +101,6 @@ def main():
     out = os.path.abspath(args.out) if args.out else scene
     colmap_dir = os.path.join(scene, 'colmap')
     sparse_dir = os.path.join(colmap_dir, 'sparse', '0')
-    clean_root = os.path.join(scene, args.clean_images)
 
     with open(os.path.join(colmap_dir, 'frames.json')) as f:
         frames = {frame['name']: frame for frame in json.load(f)['frames']}
@@ -123,16 +119,12 @@ def main():
         sys.exit('No image of split.json is in the COLMAP model.')
 
     # Plan every output first, so that nothing is written when a fit fails or a file would be overwritten.
-    jobs = []  # (name, kind, source path, target path)
+    jobs = []  # (name, source path, target path)
     for names in by_camera.values():
         for name in names:
             frame, stem = frames[name], os.path.splitext(name)[0]
             if frame.get('source_mask') and os.path.exists(os.path.join(scene, frame['source_mask'])):
-                jobs.append((name, 'mask', os.path.join(scene, frame['source_mask']), os.path.join(out, 'colmap', 'masks', stem + '.png')))
-            clean = find_clean_image(clean_root, frame, split_of[name], stem) if os.path.isdir(clean_root) else None
-            if clean is not None:
-                rel = os.path.splitext(os.path.relpath(clean, clean_root))[0] + '.png'
-                jobs.append((name, 'clean', clean, os.path.join(out, 'colmap', args.clean_images, rel)))
+                jobs.append((name, os.path.join(scene, frame['source_mask']), os.path.join(out, 'colmap', 'masks', stem + '.png')))
     existing = [target for *_, target in jobs if os.path.exists(target)]
     if existing and not args.overwrite:
         sys.exit(f'{len(existing)} output files already exist, e.g. {existing[0]}. Pass --overwrite to replace them.')
@@ -200,18 +192,16 @@ def main():
             sys.exit(f'Camera {camera_id}: median residual {entry["residual_median_px"]:.3f} px exceeds --max_residual {args.max_residual}; nothing written.')
 
     camera_of = {os.path.basename(e.name): e.camera_id for e in extrinsics.values()}
-    counts = {'mask': 0, 'clean': 0}
-    for name, kind, source, target in jobs:
+    for name, source, target in jobs:
         image = Image.open(source)
-        warped = warp(np.array(image), maps_of[camera_of[name]], nearest=kind == 'mask')
+        warped = warp(np.array(image), maps_of[camera_of[name]], nearest=True)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         Image.fromarray(warped, mode=image.mode).save(target)
-        counts[kind] += 1
-    report['written'] = {'masks': counts['mask'], 'clean_images': counts['clean'], 'clean_root': os.path.join('colmap', args.clean_images)}
+    report['written'] = {'masks': len(jobs)}
     os.makedirs(os.path.join(out, 'colmap'), exist_ok=True)
     with open(os.path.join(out, 'colmap', 'source_warp.json'), 'w') as f:
         json.dump(report, f, indent=2)
-    print(f'Wrote {counts["mask"]} masks and {counts["clean"]} clean images under {os.path.join(out, "colmap")}')
+    print(f'Wrote {len(jobs)} masks under {os.path.join(out, "colmap")}')
 
     if args.preview > 0:
         preview_dir = os.path.join(out, 'source_warp_preview')

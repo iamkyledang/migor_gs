@@ -12,9 +12,8 @@ class Scene:
     deformation input normalization and the size of the reflection-field initialization.
     """
 
-    def __init__(self, args, load_clean=True):
-        info = readMigorSceneInfo(args.source_path, args.clean_images, ignore_clean_images=args.ignore_clean_images or not load_clean,
-                                  init_points=args.init_points, seed=args.seed)
+    def __init__(self, args):
+        info = readMigorSceneInfo(args.source_path, init_points=args.init_points, seed=args.seed)
         self.center = info.center
         self.extent = info.extent
         self.point_cloud = info.point_cloud

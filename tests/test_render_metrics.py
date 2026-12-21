@@ -1,6 +1,5 @@
 """Inference outputs, the comparison video and the metrics."""
 
-import json
 import os
 
 import numpy as np
@@ -75,10 +74,7 @@ def test_render_and_metrics_of_a_trained_model(trained_interface, synthetic_scen
     folder = os.path.join(model, 'test', 'ours_60')
     for sub in ('renders', 'gt', 'glass_masks', 'valid_masks', 'direct', 'reflection', 'alpha', 'patches'):
         assert len(os.listdir(os.path.join(folder, sub))) == 3, sub
-    assert not os.path.exists(os.path.join(folder, 'clean'))  # Step 4 ('sweep') models never load reflection-removed images
     assert os.path.exists(os.path.join(folder, 'comparison.mp4'))
-    poses = json.load(open(os.path.join(folder, 'virtual_cameras.json')))
-    assert len(poses) == 3 and all('0' in p for p in poses.values())
     # Off the glass the composite is the direct image: alpha is zero there.
     alpha = np.asarray(Image.open(os.path.join(folder, 'alpha', sorted(os.listdir(os.path.join(folder, 'alpha')))[0])))
     patches = np.asarray(Image.open(os.path.join(folder, 'patches', sorted(os.listdir(os.path.join(folder, 'patches')))[0])))

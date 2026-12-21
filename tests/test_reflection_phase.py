@@ -13,7 +13,7 @@ from train_reflection import previous_frames
 
 SHORT = ['--iterations', '200', '--warm_up', '50', '--densify_from_iter', '50', '--densification_interval', '50', '--test_interval', '200',
          '--report_interval', '50', '--checkpoint_interval', '100', '--presence_reset_interval', '0', '--reflection_init_points', '3000',
-         '--max_tile_entries', '20000000', '--quiet']
+         '--quiet']
 
 
 def test_previous_frames_stay_within_a_sequence_and_camera():
@@ -67,8 +67,7 @@ def test_short_phase_two_explains_the_reflection_and_keeps_phase_one(trained_int
 
 @pytest.mark.gpu
 @pytest.mark.slow
-@pytest.mark.parametrize('flags', [['--pure_fresnel'], ['--ablate_fresnel'], ['--ablate_virtual_camera'], ['--pinhole_virtual_camera'],
-                                   ['--static_reflection', '--lambda_motion', '0'], ['--ablate_occlusion']])
+@pytest.mark.parametrize('flags', [['--pure_fresnel'], ['--ablate_fresnel', '--alpha_gate_init', '0'], ['--static_reflection', '--lambda_motion', '0'], ['--ablate_occlusion']])
 def test_each_phase_two_ablation_trains(trained_interface, synthetic_scene, tmp_path, flags):
     import train_reflection
 

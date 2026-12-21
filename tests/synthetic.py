@@ -111,7 +111,7 @@ def write_scene(root, num_views=12, width=64, height=48, eta_glass=1.5, pillar=N
     """Write the scene under `root`; returns the ground-truth glass patch and the camera list."""
     rng = np.random.default_rng(seed)
     colmap = os.path.join(root, 'colmap')
-    for sub in ('images', 'masks', 'clean_image/train/images', 'clean_image/test/images', 'sparse/0'):
+    for sub in ('images', 'masks', 'sparse/0'):
         os.makedirs(os.path.join(colmap, sub), exist_ok=True)
     focal = 0.9 * width
     K = np.array([[focal, 0, width / 2], [0, focal, height / 2], [0, 0, 1.0]])
@@ -121,12 +121,11 @@ def write_scene(root, num_views=12, width=64, height=48, eta_glass=1.5, pillar=N
         phi = np.deg2rad(-35 + 70 * i / max(num_views - 1, 1))
         center = (3.2 * np.sin(phi), 0.4 * np.cos(2 * phi), 3.2 * np.cos(phi))
         R, t = look_at(center)
-        original, clean, mask = render(R, t, K, width, height, eta_glass, pillar)
+        original, _, mask = render(R, t, K, width, height, eta_glass, pillar)
         name = f'{i:08d}.png'
         part = 'test' if i % 4 == 2 else 'train'
         Image.fromarray((srgb(original) * 255).round().astype(np.uint8)).save(os.path.join(colmap, 'images', name))
         Image.fromarray((mask * 255).astype(np.uint8)).save(os.path.join(colmap, 'masks', name))
-        Image.fromarray((srgb(clean) * 255).round().astype(np.uint8)).save(os.path.join(colmap, 'clean_image', part, 'images', name))
         sequence = f'clip{i * sequences // num_views}'
         frames.append({'name': name, 'time': i / max(num_views - 1, 1), 'split': part, 'source_clip': sequence})
         split[part].append(name)

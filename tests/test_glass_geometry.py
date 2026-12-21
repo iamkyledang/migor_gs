@@ -1,4 +1,4 @@
-"""Glass patches, first visible hit (Eq. 9), reflection (Eq. 9a), the dynamic virtual camera (Eq. 9b), extraction."""
+"""Glass patches, first visible hit (Eq. 9), extraction."""
 
 import json
 import math
@@ -10,7 +10,7 @@ import pytest
 import torch
 
 from tests.synthetic import look_at as colmap_look_at
-from utils.glass_geometry import dynamic_virtual_camera, first_hit, look_at, mirror_points, reflect, validate_patches
+from utils.glass_geometry import first_hit, validate_patches
 
 
 def square(z, half=1.0, cx=0.0):
@@ -54,16 +54,7 @@ def test_first_hit_picks_the_nearest_patch_within_its_support():
     assert geometry['patch'][0, 0] == -1  # outside every finite support
     assert not (geometry['patch'] == 2).any()
     off = geometry['patch'] < 0
-    assert torch.all(geometry['reflected'][off] == 0) and torch.all(geometry['normals'][off] == 0)
-
-
-def test_reflection_obeys_the_mirror_law():
-    d = torch.nn.functional.normalize(torch.tensor([[0.3, -0.2, -1.0]]), dim=-1)
-    n = torch.tensor([[0.0, 0.0, 1.0]])
-    r = reflect(d, n)
-    assert torch.allclose(r.norm(dim=-1), torch.ones(1))
-    assert torch.allclose((r * n).sum(-1), -(d * n).sum(-1))  # angle of reflection = angle of incidence
-    assert torch.allclose(r[:, :2], d[:, :2])  # tangential part unchanged
+    assert torch.all(geometry['normals'][off] == 0)
 
 
 def test_occlusion_drops_hits_behind_opaque_surfaces_only():
@@ -82,35 +73,6 @@ def test_occlusion_drops_hits_behind_opaque_surfaces_only():
     assert tested['visible'][1, 16]  # low alpha: kept
     assert tested['visible'][20, 5]  # depth behind the glass: kept
     assert int(tested['occluded'].sum()) == 25
-
-
-def test_look_at_is_a_proper_rotation():
-    rotation = look_at(torch.tensor([1.0, 2.0, -0.5]), torch.tensor([0.0, -1.0, 0.0]))
-    assert torch.allclose(rotation.T @ rotation, torch.eye(3), atol=1e-6)
-    assert torch.det(rotation) == pytest.approx(1.0, abs=1e-6)
-    assert torch.allclose(rotation[:, 2], torch.nn.functional.normalize(torch.tensor([1.0, 2.0, -0.5]), dim=0), atol=1e-6)
-    assert look_at(torch.tensor([0.0, 1.0, 0.0]), torch.tensor([0.0, 1.0, 0.0])).det() == pytest.approx(1.0, abs=1e-6)
-
-
-def test_dynamic_virtual_camera_pose_and_mirrored_center():
-    cam = view(center=(0.5, 0.2, 3.0))
-    patches = validate_patches([square(0.0, half=1.0, cx=-1.2), square(0.0, half=0.6, cx=1.0)], device='cpu')
-    geometry = first_hit(cam, patches)
-    for k in range(2):
-        pose = dynamic_virtual_camera(cam, geometry, patches, k, epsilon=1e-3)
-        x, y = pose['reference_pixel']
-        assert geometry['patch'][y, x] == k
-        assert torch.allclose(pose['center'], geometry['hits'][y, x] + 1e-3 * geometry['reflected'][y, x])
-        assert torch.allclose(pose['rotation'][:, 2], geometry['reflected'][y, x], atol=1e-6)
-        real_down = cam.world_view_transform[:3, :3][:, 1]
-        assert pose['rotation'][:, 1] @ real_down > 0  # the image y axis keeps pointing down, as in the real camera
-        mirrored = pose['mirrored_center']
-        assert torch.allclose(mirrored, mirror_points(cam.camera_center, patches[k]['normal'], patches[k]['offset']))
-        # Every reflected ray of the region passes through the mirrored center: rays are central per patch.
-        region = geometry['patch'] == k
-        to_center = torch.nn.functional.normalize(geometry['hits'][region] - mirrored, dim=-1)
-        assert torch.allclose(to_center, geometry['reflected'][region], atol=1e-5)
-    assert dynamic_virtual_camera(cam, geometry, patches + validate_patches([square(9.0, 0.1)], device='cpu'), 2) is None
 
 
 @pytest.mark.gpu
