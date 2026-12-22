@@ -1,4 +1,4 @@
-"""train.py (the whole chain) and run_ablations.py on the synthetic scene."""
+"""train.py (the whole chain) on the synthetic scene."""
 
 import json
 import os
@@ -47,25 +47,3 @@ def test_train_runs_the_chain_and_skips_finished_steps(synthetic_scene, tmp_path
     sessions = len(open(os.path.join(model, 'interface', 'training.jsonl')).readlines())
     train.main(argv + ['--skip_render', '--skip_metrics'])  # nothing left to train
     assert len(open(os.path.join(model, 'interface', 'training.jsonl')).readlines()) == sessions
-
-
-@pytest.mark.gpu
-@pytest.mark.slow
-def test_ablation_suite_reuses_phase_one_and_summarizes(synthetic_scene, tmp_path):
-    import run_ablations
-
-    root = tmp_path / 'runs'
-    run_ablations.main(['-s', synthetic_scene.path, '--root', str(root), '--variants', 'pure_fresnel,no_separation,no_occlusion',
-                        '--glass_geometry', known_geometry(tmp_path, synthetic_scene)] + TINY)
-    assert sorted(os.listdir(root)) == ['full', 'no_occlusion', 'no_separation', 'pure_fresnel', 'summary.csv']
-    import torch
-
-    full = torch.load(root / 'full' / 'interface' / 'latest.pth', weights_only=False)['field']['params']['xyz']
-    copied = torch.load(root / 'pure_fresnel' / 'interface' / 'latest.pth', weights_only=False)['field']['params']['xyz']
-    assert torch.equal(full, copied)  # the Phase II variant reuses full's Phase I
-    assert not os.path.exists(root / 'full' / 'reflection')  # full itself was only trained as a source here
-    assert not os.path.exists(root / 'no_separation' / 'glass_geometry.json')
-    assert os.path.isdir(root / 'no_separation' / 'test' / 'direct_60')
-    assert json.load(open(root / 'no_occlusion' / 'glass_geometry.json'))['settings']['ablate_occlusion'] is True
-    lines = open(root / 'summary.csv').read().splitlines()
-    assert lines[0].startswith('variant,PSNR') and len(lines) == 4

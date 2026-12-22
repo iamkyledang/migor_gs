@@ -1,10 +1,10 @@
 # MIGOR-GS: implementation details (`f_refactor` branch)
 
-This document describes the current code stage by stage, following the framework (`docs/framework.pdf`, LaTeX source `docs/framework.tex`). Each section identifies where equations are implemented, the data conventions, and where the code chooses an interpretation or adds something beyond the PDF. These choices are collected in Section 12. Ablations are documented separately in `docs/ablations.md`. Changes relative to the `quan_dang` branch are listed in `docs/changes_from_quan_dang.md`.
+This document describes the current code stage by stage, following the framework (`docs/framework.pdf`, LaTeX source `docs/framework.tex`). Each section identifies where equations are implemented, the data conventions, and where the code chooses an interpretation or adds something beyond the PDF. These choices are collected in Section 12. Ablations are documented separately in `docs/ablations.md`.
 
 ## Revision 2 (2026-11-23): the framework with Steps 0–4
 
-The framework was revised on 2026-11-23 (`docs/framework.tex`, Revision 2, Sec. 6 lists the old and new form of every changed equation). The sections after this one describe Revision 1. Where Revision 2 replaces them, a dated note under the heading points here. The full record of each change (when, why, files, tests, measurements) is in `docs/changelog/`. New models use the main run described here. On 2026-12-22 the plane sweep (Phase I-b, `L_sep`), the static-transmission penalty, the virtual camera (mirrored field, pinhole mode) the reflected-ray renderer, and the 2D-disk interface with its rasterizer (`diff-surfel-anych`) were removed from the code, because the main run uses none of them; `docs/framework.pdf` still describes them. The same day the design that trained on reflection-removed ("clean") images (`--separation clean`) and the support for models trained before Revision 2 were removed: Phase I always fits the original images, and the clip form of α is gone.
+The framework was revised on 2026-11-23 (`docs/framework.tex`, Revision 2, Sec. 6 lists the old and new form of every changed equation). The sections after this one describe Revision 1. Where Revision 2 replaces them, a dated note under the heading points here. New models use the main run described here. On 2026-12-22 the plane sweep (Phase I-b, `L_sep`), the static-transmission penalty, the virtual camera (mirrored field, pinhole mode) the reflected-ray renderer, and the 2D-disk interface with its rasterizer (`diff-surfel-anych`) were removed from the code, because the main run uses none of them; `docs/framework.pdf` still describes them. The same day the design that trained on reflection-removed ("clean") images (`--separation clean`) and the support for models trained before Revision 2 were removed: Phase I always fits the original images, and the clip form of α is gone.
 
 ### R.1 Equation-to-code map (Revision 2)
 
@@ -31,7 +31,7 @@ The framework was revised on 2026-11-23 (`docs/framework.tex`, Revision 2, Sec. 
 | `max_patches` (planes) | 8 | with `plane_min_gain` 0.02, merge < 3° and < 1% extent, `vote_max` 10, `support_band` 0.05 |
 | Phase I `densify_until_iter` | 20000 (was 15000) | also ends glass-layer promotion; Phase II keeps 15000 |
 | `joint_fraction`, `joint_gate` | 0.3, 0.1 | |
-| Densification of `G_R` | 3D position gradients (as Revision 1) | screen-space gradients are 5–20× weaker behind α (measured), see the Step 2 changelog |
+| Densification of `G_R` | 3D position gradients (as Revision 1) | screen-space gradients are 5–20× weaker behind α (measured) |
 
 ### R.3 Superseded parts of the sections below
 
@@ -54,7 +54,7 @@ The framework was revised on 2026-11-23 (`docs/framework.tex`, Revision 2, Sec. 
 | Glass surfaces | `utils/glass_geometry.py`, `utils/patch_extraction.py`, `extract_glass.py` | `P`, Eq. 9, 10 |
 | Phase II | `gaussian_renderer/reflection_raster.py`, `gaussian_renderer/composition.py`, `train_reflection.py` | Eq. 5–8, 11 |
 | Inference, evaluation | `render.py`, `metrics.py` | Eq. 12–13 |
-| Full pipeline | `train.py`, `run_ablations.py` | Sequential stages, ablation suite |
+| Full pipeline | `train.py` | Sequential stages |
 | Shared | `arguments/__init__.py`, `utils/model_io.py`, `utils/checkpoint_utils.py`, `utils/run_utils.py` | Parameters, model loading, checkpoints, logging |
 | CUDA | `submodules/simple-knn` | nearest-neighbour distances for the initial scales |
 
@@ -216,7 +216,7 @@ The plane is `nᵀx + d = 0`. `vertices` is an ordered convex polygon lying on t
 
 ### 6.2. Extraction from Phase I (`utils/patch_extraction.py`)
 
-> 2026-11-23: rewritten (Step 3); see R.1 row Sec. 3 and `docs/changelog/2026-11-23_1330_step3_multiplane_soft_gating.md`.
+> 2026-11-23: rewritten (Step 3); see R.1 row Sec. 3.
 
 1. **Sampling.** Across about 12 training views, the surface pass of frozen G_I gives the depth of the first "present" surface. Pixels inside the training glass mask with both `surface_alpha > 0.3` and `glass_map > 0.1` are back-projected into 3D (up to `plane_max_points` = 12000 points).
 2. **Planes.** Run sequential RANSAC (512 hypotheses, threshold `plane_threshold × extent`), refine using SVD on the inliers, remove the inliers, and repeat for up to `max_patches` (4) planes.
@@ -335,8 +335,6 @@ python train_joint.py -m <model>
 python render.py -m <model> --skip_train --components
 python metrics.py -m <model>
 ```
-
-Ablation suite: `python run_ablations.py -s <scene> --root output/<scene>_ablations` (resolution chosen per dataset: `-r 1` for VSGD and 3D-FRONT-T, `-r 2` for WayveScene101; see `docs/ablations.md`).
 
 Tests: `python -m pytest`, including tests using the synthetic scene in `tests/synthetic.py`. GPU tests are skipped when CUDA is unavailable. Tests with short training runs are marked `slow`.
 

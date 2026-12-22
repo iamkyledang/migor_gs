@@ -49,7 +49,7 @@ python train.py -s data/datasets/datasets/VSGD/0758 -m output/vsgd -r 1
 python train.py -s data/datasets/datasets/WayveScene101/scene_001 -m output/wayve -r 2
 ```
 
-Interrupted runs continue with the same command. `setup_local.sh` automates the install.
+Interrupted runs continue with the same command.
 
 ### Step by step
 
@@ -60,12 +60,6 @@ python train_reflection.py -m <model>
 python train_joint.py -m <model>            # joint stage
 python render.py -m <model> --skip_train --components
 python metrics.py -m <model>
-```
-
-### Ablations
-
-```bash
-python run_ablations.py -s <scene> --root output/<scene>_ablations   # writes <root>/summary.csv
 ```
 
 Use `-r 1` for VSGD / 3D-FRONT-T and `-r 2` for Wayve.
@@ -92,7 +86,6 @@ The experiment files are too large for this repository. The evaluation scores, r
 - `train.py`, `train_interface.py`, `train_reflection.py`, `train_joint.py`: training stages
 - `extract_glass.py`: glass planes
 - `render.py`, `metrics.py`: rendering and evaluation
-- `run_ablations.py`: ablation suite
 - `gaussian_renderer/`, `scene/`, `submodules/`: renderers, data readers, simple-knn
 - `docs/`: [framework](docs/framework.pdf), [implementation details](docs/implementation_details.md), [ablations](docs/ablations.md)
 
