@@ -9,6 +9,7 @@ Gaussian splatting for scenes seen through glass: separate what is behind the wi
 <p>
   <a href="docs/framework.pdf"><img src="https://img.shields.io/badge/Framework-PDF-blue?style=for-the-badge" alt="Framework"></a>
   <a href="docs/implementation_details.md"><img src="https://img.shields.io/badge/Docs-Implementation-green?style=for-the-badge" alt="Docs"></a>
+  <a href="https://drive.google.com/drive/folders/1thS1PoyecCjGfBxT7oafLEO5rteyJL3j?usp=sharing"><img src="https://img.shields.io/badge/Results-Google%20Drive-orange?style=for-the-badge&logo=googledrive&logoColor=white" alt="Results"></a>
   <img src="https://img.shields.io/badge/Python-3.10-yellow?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10">
   <img src="https://img.shields.io/badge/PyTorch-CUDA-red?style=for-the-badge&logo=pytorch&logoColor=white" alt="PyTorch">
 </p>
@@ -83,6 +84,10 @@ Each scene uses the layout read by `scene/dataset_readers.py`:
 | `colmap/masks` | glass masks |
 
 Masks made on distorted source images are warped onto the COLMAP grid once with `undistort_sources.py`.
+
+## Results
+
+The experiment files are too large for this repository. The evaluation scores, rendered images, trained checkpoints, and training logs of MIGOR-GS and the seven baselines are in this [Google Drive folder](https://drive.google.com/drive/folders/1thS1PoyecCjGfBxT7oafLEO5rteyJL3j?usp=sharing).
 
 ## Layout
 
